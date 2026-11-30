@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#08080d">
+<title>Админ-панель — Noxen Store</title>
+<link rel="stylesheet" href="/admin.css">
+</head>
+<body>
+<main class="shell">
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="Noxen Store"><span class="brand-mark">N</span><span>NOXEN <small>STORE</small></span></a>
+    <div class="top-actions">
+      <span class="header-label">Админ-панель</span>
+      <button class="button quiet hidden" id="refreshButton" type="button">Обновить</button>
+      <button class="button quiet hidden" id="logoutButton" type="button">Выйти</button>
+    </div>
+  </header>
+
+  <section class="panel login-panel" id="loginView">
+    <p class="eyebrow">Доступ владельца</p>
+    <h1>Вход в админ-панель</h1>
+    <p class="muted">Введите ADMIN_PASSWORD, заданный в конфигурации сервера на VPS.</p>
+    <div class="notice hidden" id="setupNotice">Админ-панель отключена. Задайте ADMIN_PASSWORD на сервере и перезапустите приложение.</div>
+    <form id="loginForm">
+      <label for="password">Пароль администратора</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <button class="button primary full" id="loginButton" type="submit">Войти</button>
+      <p class="message" id="loginMessage" role="status"></p>
+    </form>
+    <p class="hint">Используйте уникальный пароль длиной от 16 символов и открывайте страницу только по HTTPS.</p>
+  </section>
+
+  <section class="dashboard hidden" id="dashboard">
+    <div class="page-heading">
+      <div><p class="eyebrow">Серверная аналитика</p><h1>Обзор</h1><p class="muted">API-ключи целиком не сохраняются. Постоянство журнала зависит от хранилища сервера.</p></div>
+    </div>
+    <div class="summary-grid" id="summary"></div>
+
+    <section class="panel section-panel">
+      <div class="section-heading"><div><p class="eyebrow">Ключи, подключавшиеся к сайту</p><h2>Подключения и остатки</h2></div></div>
+      <p class="section-note">Панель отслеживает только ключи, использованные в этом приложении. Остаток — последнее фактическое значение Noxen в единицах, не токенах. Токены учитываются только когда Noxen присылает точный usage.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Ключ</th><th>Состояние</th><th>Остаток Noxen</th><th>Запросы</th><th>Токены по usage</th><th>Последняя активность</th></tr></thead>
+          <tbody id="keyBody"></tbody>
+        </table>
+      </div>
+      <p class="empty hidden" id="emptyKeys">Подключённых ключей пока нет.</p>
+    </section>
+
+    <section class="panel section-panel">
+      <div class="section-heading history-heading">
+        <div><p class="eyebrow">Запросы и ответы</p><h2>История чатов</h2><p class="muted" id="historyMeta"></p></div>
+        <div class="pager"><button class="button quiet" id="prevPage" type="button">Назад</button><button class="button quiet" id="nextPage" type="button">Далее</button></div>
+      </div>
+      <div class="history-list" id="historyList"></div>
+      <p class="empty hidden" id="emptyHistory">История появится после первого запроса.</p>
+    </section>
+    <p class="footer-note">В хранилище нет полного API-ключа. Текстовые запросы и ответы доступны администратору и находятся в файле данных сервера.</p>
+  </section>
+</main>
+<script src="/admin.js" defer></script>
+</body>
+</html>

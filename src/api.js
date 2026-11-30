@@ -68,7 +68,7 @@ const DEFAULTS = {
  * Потоковый чат. Возвращает { abort } и вызывает обработчики по мере прихода
  * текста. onDelta(text) — приращение, onDone(result), onError(err).
  */
-export function streamChat({ model, messages, attachments = [], signal, onDelta, onDone, onError, onOpen }) {
+export function streamChat({ chatId, model, messages, attachments = [], signal, onDelta, onDone, onError, onOpen }) {
   const controller = new AbortController();
   const abort = () => controller.abort();
   if (signal) {
@@ -80,6 +80,7 @@ export function streamChat({ model, messages, attachments = [], signal, onDelta,
   };
 
   const payload = {
+    chatId,
     model,
     messages: buildMessages(messages, attachments),
     stream: true,

@@ -232,7 +232,7 @@ export function profileScreen({ status, onReloadStatus, onPickModel, onClearHist
         el('p', { text: 'Noxen Store использует только Noxen API по фиксированному адресу https://noxen.us/v1. Адрес нельзя изменить в приложении.' }),
         el('p', { text: 'Список доступных текущему ключу моделей загружается из Noxen GET /v1/models. Запросы чата идут на POST /v1/chat/completions.' }),
         el('p', { text: 'API-ключ проверяется через GET /v1/check, затем хранится только в памяти изолированной HttpOnly-сессии сервера. После перезапуска сервера ключ нужно подключить заново. Ответы стримятся по SSE.' }),
-        el('p', { text: 'История диалогов хранится только в этом браузере (localStorage) — на сервер она не уходит и между устройствами не синхронизируется.' }),
+        el('p', { text: 'Полная история приложения хранится в localStorage этого браузера. Для админ-панели сервер дополнительно сохраняет текст отправленных сообщений и ответов на своём диске; изображения в журнал не копируются.' }),
         el('p', { text: 'Вложения: изображения уходят как image_url в формате OpenAI vision, текстовые файлы вставляются в текст сообщения. Другие форматы отклоняются, модель их не получает.' }),
       ]),
     }),
@@ -245,7 +245,7 @@ export function profileScreen({ status, onReloadStatus, onPickModel, onClearHist
   aboutSection.appendChild(aboutCard);
   body.appendChild(aboutSection);
 
-  const version = el('p', { class: 'home-note', text: 'Модели доступны через единый провайдер Noxen. История диалогов остаётся в этом браузере.' });
+  const version = el('p', { class: 'home-note', text: 'Модели доступны через Noxen. Локальная история остаётся в браузере; тексты запросов и ответов также записываются на сервере для админ-панели.' });
   body.appendChild(version);
 
   function paintStatus() {

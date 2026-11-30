@@ -1,0 +1,415 @@
+'use strict';
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const fsp = require('node:fs/promises');
+const path = require('node:path');
+
+const ADMIN_COOKIE = 'noxen_admin_sid';
+const ADMIN_TTL = 8 * 60 * 60 * 1000;
+const MAX_LOGIN_ATTEMPTS = 8;
+const LOGIN_WINDOW = 15 * 60 * 1000;
+const MAX_HISTORY_PAGE = 100;
+const MAX_STORED_TEXT = 500000;
+const loginAttempts = new Map();
+const adminSessions = new Map();
+let adminPassword = process.env.ADMIN_PASSWORD || '';
+let dataDir = '';
+let dataFile = '';
+let database = null;
+let writeQueue = Promise.resolve();
+
+function isAdminConfigured() {
+  return Array.from(adminPassword).length >= 16;
+}
+
+function emptyDatabase() {
+  return { version: 1, keys: {}, requests: [] };
+}
+
+function initialize(directory) {
+  dataDir = path.resolve(directory);
+  dataFile = path.join(dataDir, 'admin-data.json');
+  fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  try { fs.chmodSync(dataDir, 0o700); } catch (err) { /* VPS permissions may be managed externally */ }
+
+  try {
+    const loaded = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
+    if (!loaded || loaded.version !== 1 || !loaded.keys || typeof loaded.keys !== 'object' || !Array.isArray(loaded.requests)) {
+      throw new Error('Неверный формат файла данных админ-панели');
+    }
+    database = loaded;
+  } catch (err) {
+    if (err.code === 'ENOENT') database = emptyDatabase();
+    else throw new Error('Не удалось загрузить данные админ-панели: ' + err.message);
+  }
+}
+
+function persist() {
+  if (!database || !dataFile) return Promise.resolve(false);
+  const snapshot = JSON.stringify(database);
+  const task = writeQueue.then(async () => {
+    await fsp.mkdir(dataDir, { recursive: true, mode: 0o700 });
+    const temporary = dataFile + '.' + process.pid + '.' + crypto.randomBytes(6).toString('hex') + '.tmp';
+    await fsp.writeFile(temporary, snapshot, { encoding: 'utf8', mode: 0o600 });
+    await fsp.rename(temporary, dataFile);
+  });
+  writeQueue = task.catch((err) => {
+    console.error('[noxen] Не удалось сохранить данные админ-панели: ' + err.message);
+  });
+  return task.then(() => true, () => false);
+}
+
+function keyId(key) {
+  return crypto.createHash('sha256').update(String(key)).digest('hex');
+}
+
+function safeTokenCount(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function normalizeUsage(usage) {
+  if (!usage || typeof usage !== 'object') return null;
+  const promptTokens = safeTokenCount(usage.prompt_tokens);
+  const completionTokens = safeTokenCount(usage.completion_tokens);
+  const reportedTotal = safeTokenCount(usage.total_tokens);
+  if (promptTokens === null && completionTokens === null && reportedTotal === null) return null;
+  const combined = promptTokens !== null && completionTokens !== null ? promptTokens + completionTokens : null;
+  const totalTokens = reportedTotal !== null ? reportedTotal : safeTokenCount(combined);
+  return { promptTokens, completionTokens, totalTokens };
+}
+
+function redactSecrets(text) {
+  return String(text || '')
+    .replace(/\b(?:nx|sk|pk|api|key)-[A-Za-z0-9_-]{8,}\b/gi, '[ключ скрыт]')
+    .slice(0, MAX_STORED_TEXT);
+}
+
+function contentText(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content.map((part) => {
+    if (part && part.type === 'text' && typeof part.text === 'string') return part.text;
+    if (part && (part.type === 'image_url' || part.image_url)) return '[изображение]';
+    return '';
+  }).filter(Boolean).join('\n');
+}
+
+function lastUserText(messages) {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message && message.role === 'user') return redactSecrets(contentText(message.content));
+  }
+  return '';
+}
+
+function recordKey(key, remaining) {
+  if (!database) return Promise.resolve('');
+  const id = keyId(key);
+  const now = Date.now();
+  const existing = database.keys[id] || {
+    id,
+    maskedKey: String(key).slice(0, 3) + '…' + String(key).slice(-4),
+    firstSeenAt: now,
+    lastSeenAt: now,
+    remainingUnits: null,
+    remainingAt: 0,
+  };
+  existing.lastSeenAt = now;
+  if (safeTokenCount(remaining) !== null) {
+    existing.remainingUnits = remaining;
+    existing.remainingAt = now;
+  }
+  database.keys[id] = existing;
+  return persist().then(() => id);
+}
+
+async function beginTurn(key, chatId, model, messages) {
+  const id = keyId(key);
+  const now = Date.now();
+  const validChatId = typeof chatId === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(chatId)
+    ? chatId
+    : 'chat-' + crypto.randomBytes(8).toString('hex');
+  const keyRecord = database.keys[id] || {
+    id,
+    maskedKey: String(key).slice(0, 3) + '…' + String(key).slice(-4),
+    firstSeenAt: now,
+    lastSeenAt: now,
+    remainingUnits: null,
+    remainingAt: 0,
+  };
+  keyRecord.lastSeenAt = now;
+  database.keys[id] = keyRecord;
+
+  const record = {
+    id: crypto.randomBytes(12).toString('hex'),
+    keyId: id,
+    chatId: validChatId,
+    model: String(model || '').slice(0, 160),
+    createdAt: now,
+    completedAt: 0,
+    userMessage: lastUserText(Array.isArray(messages) ? messages : []),
+    assistantMessage: '',
+    status: 'running',
+    usage: null,
+  };
+  database.requests.push(record);
+  await persist();
+  return { record, buffer: '', decoder: new TextDecoder('utf-8'), assistantText: '', usage: null };
+}
+
+function observeUsage(tracker, usage) {
+  const normalized = normalizeUsage(usage);
+  if (normalized) tracker.usage = normalized;
+}
+
+function parseSseEvent(tracker, raw) {
+  const dataLines = raw.split('\n').filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trim());
+  if (!dataLines.length) return;
+  const text = dataLines.join('\n');
+  if (!text || text === '[DONE]') return;
+  let data;
+  try { data = JSON.parse(text); } catch (err) { return; }
+  if (data && data.usage) observeUsage(tracker, data.usage);
+  const choice = data && Array.isArray(data.choices) ? data.choices[0] : null;
+  const delta = choice && (choice.delta || choice.message);
+  if (delta && typeof delta.content === 'string') tracker.assistantText += delta.content;
+}
+
+function observeSseChunk(tracker, chunk) {
+  tracker.buffer += tracker.decoder.decode(chunk, { stream: true }).replace(/\r\n/g, '\n');
+  let boundary = tracker.buffer.indexOf('\n\n');
+  while (boundary !== -1) {
+    parseSseEvent(tracker, tracker.buffer.slice(0, boundary));
+    tracker.buffer = tracker.buffer.slice(boundary + 2);
+    boundary = tracker.buffer.indexOf('\n\n');
+  }
+}
+
+function observeJsonResponse(tracker, text) {
+  try {
+    const data = JSON.parse(text);
+    if (data && data.usage) observeUsage(tracker, data.usage);
+    const choice = data && Array.isArray(data.choices) ? data.choices[0] : null;
+    const content = choice && choice.message && choice.message.content;
+    if (typeof content === 'string') tracker.assistantText = content;
+  } catch (err) {
+    /* compatible upstream may return a non-JSON body */
+  }
+}
+
+async function finishTurn(tracker, status) {
+  if (!tracker || !database) return;
+  tracker.buffer += tracker.decoder.decode().replace(/\r\n/g, '\n');
+  if (tracker.buffer.trim()) parseSseEvent(tracker, tracker.buffer);
+  tracker.record.assistantMessage = redactSecrets(tracker.assistantText);
+  tracker.record.usage = tracker.usage;
+  tracker.record.status = status || 'completed';
+  tracker.record.completedAt = Date.now();
+  await persist();
+}
+
+function cookieValue(req, name) {
+  const cookies = String(req.headers.cookie || '').split(';');
+  const entry = cookies.map((item) => item.trim()).find((item) => item.startsWith(name + '='));
+  return entry ? entry.slice(name.length + 1) : '';
+}
+
+function secureRequest(req) {
+  const forwarded = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return Boolean(req.socket.encrypted) || forwarded === 'https';
+}
+
+function setAdminCookie(req, res, value, clear = false) {
+  const parts = [ADMIN_COOKIE + '=' + (clear ? '' : value), 'Path=/', 'HttpOnly', 'SameSite=Strict'];
+  if (secureRequest(req)) parts.push('Secure');
+  parts.push('Max-Age=' + (clear ? 0 : Math.floor(ADMIN_TTL / 1000)));
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function sendJson(res, status, payload) {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'same-origin',
+    'Content-Length': Buffer.byteLength(body),
+  });
+  res.end(body);
+}
+
+async function readBody(req) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > 64 * 1024) throw new Error('Слишком большой запрос');
+    chunks.push(chunk);
+  }
+  if (!chunks.length) return {};
+  const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  return data && typeof data === 'object' ? data : {};
+}
+
+function sameOrigin(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  try { return new URL(origin).host === String(req.headers.host || '').toLowerCase(); } catch (err) { return false; }
+}
+
+function adminSession(req) {
+  const id = cookieValue(req, ADMIN_COOKIE);
+  if (!/^[a-f0-9]{64}$/.test(id)) return null;
+  const session = adminSessions.get(id);
+  if (!session || session.expiresAt <= Date.now()) {
+    adminSessions.delete(id);
+    return null;
+  }
+  return session;
+}
+
+function passwordMatches(candidate) {
+  const expected = Buffer.from(adminPassword);
+  const supplied = Buffer.from(String(candidate || ''));
+  return expected.length > 0 && expected.length === supplied.length && crypto.timingSafeEqual(expected, supplied);
+}
+
+function loginRateLimited(req) {
+  const ip = String(req.socket.remoteAddress || 'unknown');
+  const now = Date.now();
+  let entry = loginAttempts.get(ip);
+  if (!entry || entry.resetAt <= now) {
+    entry = { count: 0, resetAt: now + LOGIN_WINDOW };
+    loginAttempts.set(ip, entry);
+  }
+  if (entry.count >= MAX_LOGIN_ATTEMPTS) return true;
+  entry.count += 1;
+  return false;
+}
+
+function aggregates(activeKeyIds) {
+  const active = new Set(activeKeyIds || []);
+  const byKey = new Map();
+  let totalTokens = 0;
+  let tokenizedRequests = 0;
+  const chats = new Set();
+
+  for (const request of database.requests) {
+    if (!byKey.has(request.keyId)) byKey.set(request.keyId, { requests: 0, totalTokens: 0, tokenizedRequests: 0 });
+    const summary = byKey.get(request.keyId);
+    summary.requests += 1;
+    chats.add(request.keyId + ':' + request.chatId);
+    if (request.usage && request.usage.totalTokens !== null) {
+      summary.totalTokens += request.usage.totalTokens;
+      summary.tokenizedRequests += 1;
+      totalTokens += request.usage.totalTokens;
+      tokenizedRequests += 1;
+    }
+  }
+
+  const keys = Object.values(database.keys).map((key) => {
+    const summary = byKey.get(key.id) || { requests: 0, totalTokens: 0, tokenizedRequests: 0 };
+    return {
+      fingerprint: key.id.slice(0, 12),
+      maskedKey: key.maskedKey,
+      firstSeenAt: key.firstSeenAt,
+      lastSeenAt: key.lastSeenAt,
+      remainingUnits: key.remainingUnits,
+      remainingAt: key.remainingAt,
+      active: active.has(key.id),
+      requests: summary.requests,
+      confirmedTokens: summary.tokenizedRequests ? summary.totalTokens : null,
+      tokenizedRequests: summary.tokenizedRequests,
+    };
+  }).sort((a, b) => b.lastSeenAt - a.lastSeenAt);
+
+  return {
+    keys,
+    totals: {
+      keys: keys.length,
+      activeKeys: keys.filter((key) => key.active).length,
+      requests: database.requests.length,
+      chats: chats.size,
+      confirmedTokens: tokenizedRequests ? totalTokens : null,
+      tokenizedRequests,
+    },
+  };
+}
+
+function publicHistoryRecord(record) {
+  return {
+    id: record.id,
+    fingerprint: record.keyId.slice(0, 12),
+    chatId: record.chatId,
+    model: record.model,
+    createdAt: record.createdAt,
+    completedAt: record.completedAt,
+    userMessage: record.userMessage,
+    assistantMessage: record.assistantMessage,
+    status: record.status,
+    usage: record.usage,
+  };
+}
+
+async function handle(req, res, pathname, activeKeyIds = []) {
+  if (pathname === '/api/admin/session') {
+    if (req.method !== 'GET') return sendJson(res, 405, { error: { message: 'Нужен GET' } });
+    return sendJson(res, 200, {
+      configured: isAdminConfigured(),
+      authenticated: Boolean(isAdminConfigured() && adminSession(req)),
+    });
+  }
+
+  if (pathname === '/api/admin/login') {
+    if (req.method !== 'POST') return sendJson(res, 405, { error: { message: 'Нужен POST' } });
+    if (!sameOrigin(req)) return sendJson(res, 403, { error: { message: 'Недопустимый источник запроса' } });
+    if (!isAdminConfigured()) return sendJson(res, 503, { error: { message: 'Задайте ADMIN_PASSWORD длиной не менее 16 символов на сервере VPS.' } });
+    if (loginRateLimited(req)) return sendJson(res, 429, { error: { message: 'Слишком много попыток. Попробуйте через 15 минут.' } });
+    let body;
+    try { body = await readBody(req); } catch (err) { return sendJson(res, 400, { error: { message: 'Некорректный запрос' } }); }
+    if (!passwordMatches(body.password)) return sendJson(res, 401, { error: { message: 'Неверный пароль администратора.' } });
+
+    const id = crypto.randomBytes(32).toString('hex');
+    adminSessions.set(id, { expiresAt: Date.now() + ADMIN_TTL });
+    loginAttempts.delete(String(req.socket.remoteAddress || 'unknown'));
+    setAdminCookie(req, res, id);
+    return sendJson(res, 200, { authenticated: true });
+  }
+
+  if (pathname === '/api/admin/logout') {
+    if (req.method !== 'POST') return sendJson(res, 405, { error: { message: 'Нужен POST' } });
+    if (!sameOrigin(req)) return sendJson(res, 403, { error: { message: 'Недопустимый источник запроса' } });
+    adminSessions.delete(cookieValue(req, ADMIN_COOKIE));
+    setAdminCookie(req, res, '', true);
+    return sendJson(res, 200, { authenticated: false });
+  }
+
+  if (pathname !== '/api/admin/dashboard' && pathname !== '/api/admin/history') {
+    return sendJson(res, 404, { error: { message: 'Неизвестный маршрут админ-панели' } });
+  }
+  if (req.method !== 'GET') return sendJson(res, 405, { error: { message: 'Нужен GET' } });
+  if (!isAdminConfigured()) return sendJson(res, 503, { error: { message: 'Админ-панель требует ADMIN_PASSWORD длиной не менее 16 символов на сервере VPS.' } });
+  if (!adminSession(req)) return sendJson(res, 401, { error: { message: 'Войдите в админ-панель.' } });
+
+  if (pathname === '/api/admin/dashboard') return sendJson(res, 200, aggregates(activeKeyIds));
+
+  const url = new URL(req.url, 'http://localhost');
+  const requestedLimit = Number.parseInt(url.searchParams.get('limit') || '50', 10);
+  const requestedOffset = Number.parseInt(url.searchParams.get('offset') || '0', 10);
+  const limit = Number.isFinite(requestedLimit) ? Math.min(MAX_HISTORY_PAGE, Math.max(1, requestedLimit)) : 50;
+  const offset = Number.isFinite(requestedOffset) ? Math.max(0, requestedOffset) : 0;
+  const items = database.requests.slice().sort((a, b) => b.createdAt - a.createdAt).slice(offset, offset + limit).map(publicHistoryRecord);
+  return sendJson(res, 200, { items, total: database.requests.length, offset, limit });
+}
+
+module.exports = {
+  initialize,
+  keyId,
+  recordKey,
+  beginTurn,
+  observeSseChunk,
+  observeJsonResponse,
+  finishTurn,
+  handle,
+};

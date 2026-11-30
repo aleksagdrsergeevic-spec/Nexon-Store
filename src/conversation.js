@@ -143,6 +143,7 @@ export function startTurn(chatId) {
   const started = Date.now();
 
   const session = streamChat({
+    chatId,
     model,
     messages: payload,
     onDelta: (piece) => {

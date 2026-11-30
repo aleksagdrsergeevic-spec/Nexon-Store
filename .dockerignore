@@ -1,0 +1,6 @@
+.env
+.git
+.noxen-data
+.noxen-data/**
+data
+node_modules

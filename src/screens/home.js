@@ -74,7 +74,7 @@ export function homeScreen({ status, onStart, onOpenIdeas, onOpenProfile }) {
 
   scroll.appendChild(el('p', {
     class: 'home-note',
-    text: 'Ответы приходят от моделей Noxen. Noxen Store не подменяет их и не придумывает ответы.',
+    text: 'Ответы приходят от моделей Noxen. Тексты запросов и ответов сохраняются на сервере приложения для админ-панели.',
   }));
 
   function updateModelTile() {

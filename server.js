@@ -14,15 +14,18 @@ const net = require('node:net');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
+const admin = require('./admin-server.js');
 
 const PORT = Number(process.env.PORT || 8080);
 const HOST = process.env.HOST || '0.0.0.0';
 const ROOT = __dirname;
+const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(ROOT, '.noxen-data'));
 const MAX_BODY = 32 * 1024 * 1024;
 const NOXEN_BASE = 'https://noxen.us/v1';
 const SESSION_COOKIE = 'noxen_sid';
 const SESSION_TTL = 30 * 24 * 60 * 60 * 1000;
 const sessions = new Map();
+admin.initialize(DATA_DIR);
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -333,9 +336,11 @@ async function handleConnection(req, res) {
     const models = shapeModels(await catalogResponse.json());
 
     pruneSessions();
+    const keyRecordId = await admin.recordKey(key, wallet.remaining);
     const id = crypto.randomBytes(32).toString('hex');
     sessions.set(id, {
       key,
+      keyId: keyRecordId,
       modelIds: new Set(models.map((model) => model.id)),
       expiresAt: Date.now() + SESSION_TTL,
     });
@@ -368,6 +373,7 @@ async function handleUsage(req, res) {
   if (!data || data.accessStatus !== 'active' || !Number.isSafeInteger(data.remaining) || data.remaining < 0) {
     return json(res, 502, { error: { message: 'Noxen не вернул подтверждённый остаток единиц.' } });
   }
+  await admin.recordKey(session.key, data.remaining);
   return json(res, 200, { accessStatus: data.accessStatus, remaining: data.remaining, unit: 'единиц' });
 }
 
@@ -426,6 +432,7 @@ async function handleChat(req, res) {
     return json(res, 400, { error: { message: 'Нет сообщений для отправки.' } });
   }
 
+  const tracker = await admin.beginTurn(session.key, body.chatId, model, body.messages);
   const payload = {
     model,
     messages: body.messages,
@@ -452,6 +459,7 @@ async function handleChat(req, res) {
       timeout: 180000,
     });
   } catch (err) {
+    await admin.finishTurn(tracker, controller.signal.aborted ? 'stopped' : 'error');
     if (controller.signal.aborted || res.destroyed) return;
     return json(res, 502, { error: { message: 'Noxen недоступен: ' + errorMessage(err, session.key) } });
   }
@@ -460,13 +468,23 @@ async function handleChat(req, res) {
 
   if (!upstream.ok) {
     const failure = await upstreamFailure(upstream, session.key);
+    await admin.finishTurn(tracker, 'error');
     const status = failure.status >= 400 && failure.status <= 599 ? failure.status : 502;
     return json(res, status, { error: { message: failure.message, status: failure.status } });
   }
 
   /* Не-SSE ответ отдаём как есть: некоторые совместимые серверы игнорируют stream. */
   if (!contentType.includes('text/event-stream')) {
-    const text = await upstream.text();
+    let text;
+    try {
+      text = await upstream.text();
+    } catch (err) {
+      await admin.finishTurn(tracker, controller.signal.aborted ? 'stopped' : 'error');
+      if (res.destroyed) return;
+      return json(res, 502, { error: { message: 'Не удалось прочитать ответ Noxen.' } });
+    }
+    admin.observeJsonResponse(tracker, text);
+    await admin.finishTurn(tracker, 'completed');
     res.writeHead(200, {
       ...SECURITY_HEADERS,
       'Content-Type': contentType || 'application/json; charset=utf-8',
@@ -485,12 +503,15 @@ async function handleChat(req, res) {
 
   if (typeof res.flushHeaders === 'function') res.flushHeaders();
 
+  let streamError = false;
   try {
     for await (const chunk of upstream.body) {
+      admin.observeSseChunk(tracker, chunk);
       res.write(chunk);
     }
   } catch (err) {
-    if (!controller.signal.aborted) {
+    streamError = !controller.signal.aborted;
+    if (streamError) {
       try {
         res.write('data: ' + JSON.stringify({ error: { message: errorMessage(err, session.key) } }) + '\n\n');
       } catch (writeErr) {
@@ -498,6 +519,7 @@ async function handleChat(req, res) {
       }
     }
   }
+  await admin.finishTurn(tracker, controller.signal.aborted ? 'stopped' : streamError ? 'error' : 'completed');
   res.end();
 }
 
@@ -506,7 +528,13 @@ async function handleChat(req, res) {
 async function serveStatic(pathname, res) {
   const relative = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
   const resolved = path.resolve(ROOT, relative);
+  const dataRoot = path.resolve(DATA_DIR);
 
+  if (relative.split(path.sep).some((part) => part.startsWith('.'))
+    || relative === 'server.js' || relative === 'admin-server.js'
+    || resolved === dataRoot || resolved.startsWith(dataRoot + path.sep)) {
+    return json(res, 403, { error: { message: 'Доступ запрещён' } });
+  }
   if (!resolved.startsWith(ROOT + path.sep) && resolved !== path.join(ROOT, 'index.html')) {
     return json(res, 403, { error: { message: 'Доступ запрещён' } });
   }
@@ -552,6 +580,16 @@ const server = http.createServer(async (req, res) => {
   }
 
   try {
+    if (pathname === '/admin' || pathname === '/admin/') {
+      if (req.method !== 'GET') return json(res, 405, { error: { message: 'Нужен GET' } });
+      return await serveStatic('/admin.html', res);
+    }
+    if (pathname.startsWith('/api/admin/')) {
+      const activeKeyIds = [...sessions.values()]
+        .filter((session) => session.expiresAt > Date.now())
+        .map((session) => session.keyId || admin.keyId(session.key));
+      return await admin.handle(req, res, pathname, activeKeyIds);
+    }
     if (pathname === '/api/connection') return await handleConnection(req, res);
     if (pathname === '/api/status') {
       if (req.method !== 'GET') return json(res, 405, { error: { message: 'Нужен GET' } });
