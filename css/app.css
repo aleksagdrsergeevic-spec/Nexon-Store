@@ -1877,3 +1877,88 @@ body.kb-open .chat-scroll { padding-bottom: 4px; }
 }
 
 .create-link:hover { background: rgba(255, 255, 255, 0.05); color: var(--text); }
+
+
+
+/* ------------------------------------------------------------- intro splash */
+
+.intro-splash {
+  position: fixed;
+  z-index: 99999;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  background: #08070b;
+  opacity: 1;
+  transition: opacity 0.18s ease;
+  pointer-events: none;
+}
+
+.intro-splash.is-closing { opacity: 0; }
+
+.intro-splash__code {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  opacity: 0.86;
+}
+
+.intro-splash__content {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 30px;
+  animation: intro-content-in 0.55s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.intro-splash__wordmark {
+  padding-left: 0.2em;
+  color: #f6f3ff;
+  font-size: clamp(42px, 12vw, 68px);
+  font-weight: 760;
+  letter-spacing: 0.2em;
+  line-height: 1;
+  text-shadow: 0 0 22px rgba(206, 190, 255, 0.28), 0 0 70px rgba(148, 117, 229, 0.22);
+  animation: intro-wordmark-blink 0.62s ease-in-out infinite alternate;
+}
+
+.intro-splash__rule {
+  width: 58px;
+  height: 1px;
+  margin: 17px 0 12px;
+  background: linear-gradient(90deg, transparent, rgba(202, 185, 255, 0.9), transparent);
+  box-shadow: 0 0 14px rgba(181, 155, 255, 0.55);
+}
+
+.intro-splash__subtitle {
+  padding-left: 0.28em;
+  color: rgba(224, 219, 238, 0.82);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.28em;
+  text-transform: uppercase;
+  text-shadow: 0 0 14px rgba(194, 174, 255, 0.3);
+}
+
+@keyframes intro-wordmark-blink {
+  from { opacity: 0.62; filter: brightness(0.82); }
+  to { opacity: 1; filter: brightness(1.18); }
+}
+
+@keyframes intro-content-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .intro-splash__content,
+  .intro-splash__wordmark { animation: none; }
+}
