@@ -43,7 +43,7 @@ export function createScreen({ status, onStart, onOpenChat, onOpenProfile }) {
 
   header = chatHeader({
     title: 'Новый чат',
-    subtitle: status.ready ? 'модель: ' + (compactName(store.settings().model) || 'не выбрана') : 'шлюз не подключён',
+    subtitle: status.ready ? 'модель: ' + (compactName(store.settings().model) || 'не выбрана') : 'Noxen не подключён',
     onMenu: showChats,
     onTitle: showChats,
     onNew: showActions,
@@ -56,8 +56,8 @@ export function createScreen({ status, onStart, onOpenChat, onOpenProfile }) {
   const hint = el('p', { class: 'create-hint' });
   const updateHint = () => {
     hint.textContent = modelState.list.length
-      ? 'Моделей на шлюзе: ' + modelState.list.length + '. Выбрана ' + (compactName(store.settings().model) || 'никакая') + '.'
-      : (status.ready ? 'Шлюз отвечает, но список моделей пуст.' : 'Подключите шлюз в профиле — без адреса и ключа ответы не придут.');
+      ? 'Моделей Noxen: ' + modelState.list.length + '. Выбрана ' + (compactName(store.settings().model) || 'никакая') + '.'
+      : (status.ready ? 'Noxen отвечает, но список моделей пуст.' : 'Подключите личный ключ Noxen в профиле, чтобы начать генерацию.');
   };
   updateHint();
   center.appendChild(hint);

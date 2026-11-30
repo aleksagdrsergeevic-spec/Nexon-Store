@@ -1,4 +1,4 @@
-// Каталог моделей: реальные ID из /v1/models (или каталога) шлюза.
+// Каталог доступных моделей: реальные ID из фиксированного Noxen /v1/models.
 
 import { fetchModels } from './api.js';
 
@@ -13,34 +13,52 @@ export const modelState = {
 };
 
 let inflight = null;
+let catalogGeneration = 0;
+
+export function resetModels() {
+  catalogGeneration += 1;
+  inflight = null;
+  modelState.list = [];
+  modelState.source = 'none';
+  modelState.configured = false;
+  modelState.message = '';
+  modelState.loading = false;
+  modelState.error = '';
+  modelState.loadedAt = 0;
+}
 
 export async function loadModels(force = false) {
   if (inflight) return inflight;
   if (!force && modelState.list.length && Date.now() - modelState.loadedAt < 60000) return modelState;
 
+  const requestGeneration = catalogGeneration;
   modelState.loading = true;
   modelState.error = '';
 
-  inflight = (async () => {
+  const request = (async () => {
     try {
       const data = await fetchModels();
+      if (requestGeneration !== catalogGeneration) return modelState;
       modelState.list = Array.isArray(data.models) ? data.models : [];
       modelState.source = data.source || 'none';
       modelState.configured = Boolean(data.configured);
       modelState.message = data.message || data.warning || '';
       modelState.loadedAt = Date.now();
     } catch (err) {
-      modelState.error = err && err.message ? err.message : 'Не удалось загрузить модели';
-      modelState.list = [];
-      modelState.source = 'none';
+      if (requestGeneration === catalogGeneration) {
+        modelState.error = err && err.message ? err.message : 'Не удалось загрузить модели';
+        modelState.list = [];
+        modelState.source = 'none';
+      }
     } finally {
-      modelState.loading = false;
-      inflight = null;
+      if (requestGeneration === catalogGeneration) modelState.loading = false;
+      if (inflight === request) inflight = null;
     }
     return modelState;
   })();
 
-  return inflight;
+  inflight = request;
+  return request;
 }
 
 export function findModel(id) {

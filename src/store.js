@@ -1,6 +1,5 @@
-// Локальное хранилище: диалоги, настройки, привязка ключа к устройству.
-// Всё лежит в localStorage этого браузера — серверной синхронизации у шлюза нет,
-// поэтому и в интерфейсе об этом говорится прямо.
+// Локальное хранилище: диалоги и настройки интерфейса.
+// Всё лежит в localStorage этого браузера; история не синхронизируется с сервером.
 
 const KEY = 'nexon.store.v1';
 const SCHEMA = 1;
@@ -13,7 +12,7 @@ function emptyState() {
     settings: {
       model: '',
       mode: 'chat',
-      connection: { base: '', key: '', remember: true },
+      connection: { provider: 'Noxen' },
       sendOnEnter: true,
     },
   };
@@ -26,19 +25,25 @@ function readRaw() {
     const data = JSON.parse(raw);
     if (!data || typeof data !== 'object') return emptyState();
     const base = emptyState();
-    return {
+    const legacyConnection = data.settings && data.settings.connection;
+    const state = {
       schema: SCHEMA,
       chats: Array.isArray(data.chats) ? data.chats.filter(isChat).map(normalizeChat) : [],
       activeChatId: typeof data.activeChatId === 'string' ? data.activeChatId : null,
       settings: {
         ...base.settings,
         ...(data.settings && typeof data.settings === 'object' ? data.settings : {}),
-        connection: {
-          ...base.settings.connection,
-          ...(data.settings && data.settings.connection ? data.settings.connection : {}),
-        },
+        connection: { provider: 'Noxen' },
       },
     };
+    if (legacyConnection && (legacyConnection.key || legacyConnection.base)) {
+      try {
+        localStorage.setItem(KEY, JSON.stringify(state));
+      } catch (err) {
+        /* старый ключ не возвращается в состояние приложения */
+      }
+    }
+    return state;
   } catch (err) {
     return emptyState();
   }
@@ -227,9 +232,8 @@ export const store = {
     store.save();
   },
 
-  setConnection(patch) {
-    const conn = store.state.settings.connection;
-    Object.assign(conn, patch);
+  setConnection() {
+    store.state.settings.connection = { provider: 'Noxen' };
     store.save();
   },
 
@@ -258,7 +262,7 @@ export const store = {
       chats: store.state.chats.length,
       requests,
       chars: assistantChars + userChars,
-      // грубая оценка: ~4 символа на токен, как в шлюзе
+      // локальная грубая оценка: примерно 4 символа на токен
       tokens: Math.round((assistantChars + userChars) / 4),
       topModel: top ? top[0] : '',
       lastAt,

@@ -61,7 +61,7 @@ export function historyScreen({ onOpenChat, onOpenProfile }) {
 
   body.appendChild(el('p', {
     class: 'home-note',
-    text: 'История хранится локально (localStorage). Серверной синхронизации у шлюза нет, поэтому диалоги не переносятся между устройствами.',
+    text: 'История хранится локально (localStorage) и не синхронизируется с сервером, поэтому диалоги не переносятся между устройствами.',
   }));
 
   function paint() {

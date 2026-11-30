@@ -40,7 +40,7 @@ export async function openModelSheet({ currentId = '', onPick }) {
 
   const sheet = openSheet({
     title: 'Модель',
-    subtitle: modelState.list.length ? 'Доступно ' + modelState.list.length + ' на шлюзе' : '',
+    subtitle: modelState.list.length ? 'Доступно ' + modelState.list.length + ' в Noxen' : '',
     body,
   });
 
@@ -56,7 +56,7 @@ export async function openModelSheet({ currentId = '', onPick }) {
     if (modelState.loading) {
       listWrap.appendChild(el('div', { class: 'empty' }, [
         el('div', { class: 'spinner' }),
-        el('div', { class: 'empty-text', text: 'Загружаем модели со шлюза…' }),
+        el('div', { class: 'empty-text', text: 'Загружаем модели Noxen…' }),
       ]));
       return;
     }
@@ -96,8 +96,8 @@ export async function openModelSheet({ currentId = '', onPick }) {
         row.append(
           el('span', { class: 'model-chip-dot', text: avatarLetters(model.id) }),
           el('div', { class: 'model-row-main' }, [
-            el('div', { class: 'model-row-name', text: model.id }),
-            el('div', { class: 'model-row-meta', text: modelMeta(model) || 'подключена к шлюзу' }),
+            el('div', { class: 'model-row-name', text: model.name || model.id }),
+            el('div', { class: 'model-row-meta', text: modelMeta(model) || 'доступна в Noxen' }),
           ]),
         );
         if (model.id === currentId) row.appendChild(iconNode('check', 17));
@@ -128,7 +128,7 @@ export function createModelSelector({ getModel, onPick }) {
     const id = getModel();
     const model = findModel(id);
     dot.textContent = id ? avatarLetters(id) : 'AI';
-    name.textContent = id ? compactName(id) : modelState.loading ? 'Загрузка…' : 'Выбрать модель';
+    name.textContent = id ? (model && model.name ? model.name : compactName(id)) : modelState.loading ? 'Загрузка…' : 'Выбрать модель';
     chip.title = model ? (model.label || model.id) : id || 'Модель не выбрана';
   }
 

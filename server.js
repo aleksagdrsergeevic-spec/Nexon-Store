@@ -1,17 +1,14 @@
 'use strict';
 
 /*
- * Nexon Store — статичный интерфейс + тонкий прокси к OpenAI-совместимому шлюзу.
- *
- * Прокси нужен по двум причинам: у шлюза нет CORS для стороннего origin, и
- * ключ не должен попадать в клиентский код. Ключ и адрес берутся из окружения
- * (NEXON_API_KEY / NEXON_API_BASE), а если их нет — из заголовков X-Nexon-Key /
- * X-Nexon-Base, которые пользователь вводит в разделе «Профиль» на своём
- * устройстве. Второй вариант — ключ самого пользователя, он и так ему известен.
+ * Nexon Store — веб-интерфейс и серверный прокси к фиксированному Noxen API.
+ * API-ключ передаётся только при подключении и хранится в памяти изолированной
+ * серверной сессии; адрес шлюза намеренно не настраивается.
  */
 
 const http = require('node:http');
 const https = require('node:https');
+const crypto = require('node:crypto');
 const dns = require('node:dns').promises;
 const net = require('node:net');
 const fs = require('node:fs');
@@ -22,6 +19,10 @@ const PORT = Number(process.env.PORT || 8080);
 const HOST = process.env.HOST || '0.0.0.0';
 const ROOT = __dirname;
 const MAX_BODY = 32 * 1024 * 1024;
+const NOXEN_BASE = 'https://noxen.us/v1';
+const SESSION_COOKIE = 'noxen_sid';
+const SESSION_TTL = 30 * 24 * 60 * 60 * 1000;
+const sessions = new Map();
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -56,36 +57,44 @@ function json(res, status, payload) {
   res.end(body);
 }
 
-function envBase() {
-  return String(process.env.NEXON_API_BASE || '').trim().replace(/\/+$/, '');
+function sessionIdFrom(req) {
+  const cookies = String(req.headers.cookie || '').split(';');
+  const entry = cookies.map((item) => item.trim()).find((item) => item.startsWith(SESSION_COOKIE + '='));
+  return entry ? entry.slice(SESSION_COOKIE.length + 1) : '';
 }
 
-function envKey() {
-  return String(process.env.NEXON_API_KEY || '').trim();
+function secureRequest(req) {
+  const forwarded = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return Boolean(req.socket.encrypted) || forwarded === 'https';
 }
 
-// Пользователь может прислать и корень сайта, и готовый /v1.
-function normalizeBase(raw) {
-  const value = String(raw || '').trim().replace(/\/+$/, '');
-  if (!value) return '';
-  return /\/v\d+$/.test(value) ? value : value + '/v1';
+function setSessionCookie(req, res, id, clear = false) {
+  const parts = [SESSION_COOKIE + '=' + (clear ? '' : id), 'Path=/', 'HttpOnly', 'SameSite=Strict'];
+  if (secureRequest(req)) parts.push('Secure');
+  parts.push('Max-Age=' + (clear ? 0 : Math.floor(SESSION_TTL / 1000)));
+  res.setHeader('Set-Cookie', parts.join('; '));
 }
 
-function catalogRoot(base) {
-  return String(base || '').replace(/\/v\d+$/, '');
+function sessionFor(req, res) {
+  const id = sessionIdFrom(req);
+  if (!/^[a-f0-9]{64}$/.test(id)) return null;
+  const session = sessions.get(id);
+  if (!session) return null;
+  if (session.expiresAt <= Date.now()) {
+    sessions.delete(id);
+    return null;
+  }
+  session.expiresAt = Date.now() + SESSION_TTL;
+  if (res) setSessionCookie(req, res, id);
+  return session;
 }
 
-function connectionOf(req) {
-  const headerBase = normalizeBase(req.headers['x-nexon-base']);
-  const headerKey = String(req.headers['x-nexon-key'] || '').trim();
-  const base = normalizeBase(envBase()) || headerBase;
-  const key = envKey() || headerKey;
-  return {
-    base,
-    key,
-    baseFromEnv: Boolean(envBase()),
-    keyFromEnv: Boolean(envKey()),
-  };
+function pruneSessions() {
+  const now = Date.now();
+  for (const [id, session] of sessions) {
+    if (session.expiresAt <= now) sessions.delete(id);
+  }
+  while (sessions.size >= 5000) sessions.delete(sessions.keys().next().value);
 }
 
 function ipv4Number(address) {
@@ -203,7 +212,7 @@ async function requestUpstream(rawUrl, { method = 'GET', headers = {}, body, sig
       });
     });
     request.on('error', fail);
-    request.setTimeout(timeout, () => request.destroy(new Error('Превышено время ожидания ответа шлюза')));
+    request.setTimeout(timeout, () => request.destroy(new Error('Превышено время ожидания ответа Noxen')));
     if (signal) {
       if (signal.aborted) onAbort();
       else signal.addEventListener('abort', onAbort, { once: true });
@@ -229,127 +238,176 @@ async function readJson(req) {
   }
 }
 
-function errorMessage(err) {
+function redactSecret(value, secret = '') {
+  let text = String(value || '');
+  if (secret) text = text.split(secret).join('[скрыто]');
+  return text.replace(/(?:nx-|sk-)[A-Za-z0-9_-]+/g, '[скрыто]').slice(0, 400);
+}
+
+function errorMessage(err, secret = '') {
   if (!err) return 'Неизвестная ошибка';
-  if (err.name === 'TimeoutError' || err.name === 'AbortError') return 'Превышено время ожидания ответа шлюза';
-  return err.message || String(err);
+  if (err.name === 'TimeoutError' || err.name === 'AbortError') return 'Превышено время ожидания ответа Noxen';
+  return redactSecret(err.message || String(err), secret);
+}
+
+async function upstreamFailure(response, secret, fallback) {
+  let message = fallback || ('Noxen ответил ошибкой ' + response.status);
+  try {
+    const data = await response.json();
+    const error = data && data.error;
+    if (typeof error === 'string') message = error;
+    else if (error && typeof error.message === 'string') message = error.message;
+    else if (data && typeof data.detail === 'string') message = data.detail;
+  } catch (err) {
+    /* не возвращаем сырое тело, чтобы не раскрыть чувствительные данные */
+  }
+  return { status: response.status, message: redactSecret(message, secret) };
+}
+
+async function noxenRequest(key, endpoint, options = {}) {
+  return requestUpstream(NOXEN_BASE + '/' + endpoint, {
+    ...options,
+    headers: {
+      ...(options.headers || {}),
+      Authorization: 'Bearer ' + key,
+      Accept: options.headers && options.headers.Accept ? options.headers.Accept : 'application/json',
+    },
+  });
+}
+
+function shapeModels(data) {
+  if (!data || !Array.isArray(data.data)) throw new Error('Noxen вернул некорректный каталог моделей.');
+  return data.data
+    .filter((item) => item && typeof item.id === 'string' && item.id.trim())
+    .map((item) => ({
+      id: item.id.trim(),
+      name: typeof item.name === 'string' ? item.name : typeof item.display_name === 'string' ? item.display_name : item.id.trim(),
+      label: typeof item.description === 'string' ? item.description : '',
+      family: typeof item.family === 'string' ? item.family : '',
+      context_length: Number.isSafeInteger(item.context_length) && item.context_length > 0 ? item.context_length : 0,
+      available: true,
+    }));
+}
+
+async function handleConnection(req, res) {
+  const previousId = sessionIdFrom(req);
+  if (req.method === 'DELETE') {
+    if (/^[a-f0-9]{64}$/.test(previousId)) sessions.delete(previousId);
+    setSessionCookie(req, res, '', true);
+    return json(res, 200, { ok: true, connected: false });
+  }
+  if (req.method !== 'POST') return json(res, 405, { error: { message: 'Нужен POST или DELETE' } });
+
+  let body;
+  try {
+    body = await readJson(req);
+  } catch (err) {
+    return json(res, 400, { error: { message: errorMessage(err) } });
+  }
+  const key = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+  if (!/^nx-[A-Za-z0-9_-]+$/.test(key)) {
+    return json(res, 400, { error: { message: 'Введите полный API-ключ Noxen формата nx-…' } });
+  }
+
+  // Смена ключа начинается с инвалидирования прежней сессии, чтобы после
+  // неудачной проверки старые модели и баланс не остались активными.
+  if (/^[a-f0-9]{64}$/.test(previousId)) sessions.delete(previousId);
+  setSessionCookie(req, res, '', true);
+
+  try {
+    const check = await noxenRequest(key, 'check', { timeout: 90000 });
+    if (!check.ok) {
+      const failure = await upstreamFailure(check, key, 'Ключ Noxen не принят.');
+      return json(res, failure.status, { error: { message: failure.message, status: failure.status } });
+    }
+    const wallet = await check.json();
+    if (!wallet || wallet.accessStatus !== 'active') {
+      return json(res, 403, { error: { message: 'Ключ Noxen неактивен.' } });
+    }
+
+    const catalogResponse = await noxenRequest(key, 'models', { timeout: 90000 });
+    if (!catalogResponse.ok) {
+      const failure = await upstreamFailure(catalogResponse, key, 'Не удалось загрузить модели Noxen.');
+      return json(res, failure.status, { error: { message: failure.message, status: failure.status } });
+    }
+    const models = shapeModels(await catalogResponse.json());
+
+    pruneSessions();
+    const id = crypto.randomBytes(32).toString('hex');
+    sessions.set(id, {
+      key,
+      modelIds: new Set(models.map((model) => model.id)),
+      expiresAt: Date.now() + SESSION_TTL,
+    });
+    setSessionCookie(req, res, id);
+    return json(res, 200, { ok: true, provider: 'Noxen', modelCount: models.length });
+  } catch (err) {
+    return json(res, 502, { error: { message: errorMessage(err, key) } });
+  }
+}
+
+async function handleUsage(req, res) {
+  const session = sessionFor(req, res);
+  if (!session) return json(res, 401, { error: { message: 'Подключите API-ключ Noxen.' } });
+  let response;
+  try {
+    response = await noxenRequest(session.key, 'check', { timeout: 90000 });
+  } catch (err) {
+    return json(res, 502, { error: { message: errorMessage(err, session.key) } });
+  }
+  if (!response.ok) {
+    const failure = await upstreamFailure(response, session.key, 'Баланс Noxen недоступен.');
+    return json(res, failure.status, { error: { message: failure.message, status: failure.status } });
+  }
+  let data;
+  try {
+    data = await response.json();
+  } catch (err) {
+    return json(res, 502, { error: { message: 'Noxen вернул некорректные данные баланса.' } });
+  }
+  if (!data || data.accessStatus !== 'active' || !Number.isSafeInteger(data.remaining) || data.remaining < 0) {
+    return json(res, 502, { error: { message: 'Noxen не вернул подтверждённый остаток единиц.' } });
+  }
+  return json(res, 200, { accessStatus: data.accessStatus, remaining: data.remaining, unit: 'единиц' });
 }
 
 /* ---------------------------------------------------------------- models -- */
 
-async function loadCatalog(base) {
-  const catalog = new Map();
-  const root = catalogRoot(base);
-  if (!root) return catalog;
-  try {
-    const response = await requestUpstream(root + '/api/models', { timeout: 8000 });
-    if (!response.ok) return catalog;
-    const data = await response.json();
-    const list = Array.isArray(data.models) ? data.models : [];
-    for (const item of list) {
-      if (!item || typeof item.id !== 'string') continue;
-      catalog.set(item.id, item);
-    }
-  } catch (err) {
-    /* каталог необязателен: без него останутся только id из /v1/models */
-  }
-  return catalog;
-}
-
-async function loadServedModels(conn) {
-  if (!conn.base || !conn.key) return null;
-  const response = await requestUpstream(conn.base + '/models', {
-    headers: { Authorization: 'Bearer ' + conn.key, Accept: 'application/json' },
-    timeout: 12000,
-  });
-  if (!response.ok) {
-    let detail = 'Ключ не принят шлюзом (HTTP ' + response.status + ')';
-    try {
-      const data = await response.json();
-      if (data && data.error && data.error.message) detail = data.error.message;
-    } catch (err) {
-      /* тело без JSON */
-    }
-    throw new Error(detail);
-  }
-  const data = await response.json();
-  return Array.isArray(data.data) ? data.data : [];
-}
-
-function shapeModel(id, catalogEntry) {
-  const entry = catalogEntry || {};
-  return {
-    id,
-    family: entry.family || id.split(/[-_.]/)[0].replace(/^./, (c) => c.toUpperCase()),
-    label: entry.label || '',
-    multiplier: typeof entry.multiplier === 'number' ? entry.multiplier : null,
-    context_length: entry.context_length || 0,
-    provider: entry.provider || '',
-    available: entry.id ? entry.available !== false : true,
-  };
-}
-
 async function handleModels(req, res) {
-  const conn = connectionOf(req);
-  if (!conn.base) {
-    return json(res, 200, {
-      models: [],
-      source: 'none',
-      configured: false,
-      message: 'Не указан адрес шлюза. Откройте «Профиль» → «Подключение».',
-    });
-  }
+  if (req.method !== 'GET') return json(res, 405, { error: { message: 'Нужен GET' } });
+  const session = sessionFor(req, res);
+  if (!session) return json(res, 401, { error: { message: 'Подключите API-ключ Noxen.' } });
 
-  const catalog = await loadCatalog(conn.base);
-  let served = null;
-  let warning = '';
-
+  let response;
   try {
-    served = await loadServedModels(conn);
+    response = await noxenRequest(session.key, 'models', { timeout: 90000 });
   } catch (err) {
-    warning = errorMessage(err);
+    return json(res, 502, { error: { message: errorMessage(err, session.key) } });
   }
-
-  if (served && served.length) {
-    const models = served
-      .map((item) => shapeModel(String(item.id), catalog.get(String(item.id))))
-      .sort((a, b) => a.family.localeCompare(b.family) || a.id.localeCompare(b.id));
-    return json(res, 200, { models, source: 'v1', configured: true, warning });
+  if (!response.ok) {
+    const failure = await upstreamFailure(response, session.key, 'Не удалось загрузить модели Noxen.');
+    return json(res, failure.status, { error: { message: failure.message, status: failure.status } });
   }
-
-  if (catalog.size) {
-    const models = [...catalog.values()]
-      .filter((item) => item.available !== false)
-      .map((item) => shapeModel(item.id, item))
-      .sort((a, b) => a.family.localeCompare(b.family) || a.id.localeCompare(b.id));
-    if (models.length) {
-      return json(res, 200, {
-        models,
-        source: 'catalog',
-        configured: Boolean(conn.key),
-        warning: warning || (conn.key ? '' : 'Ключ не задан — список взят из каталога шлюза.'),
-      });
-    }
+  try {
+    const models = shapeModels(await response.json())
+      .sort((a, b) => a.id.localeCompare(b.id));
+    session.modelIds = new Set(models.map((model) => model.id));
+    return json(res, 200, {
+      models,
+      source: 'noxen',
+      configured: true,
+      message: models.length ? '' : 'Noxen не вернул доступных этому ключу моделей.',
+    });
+  } catch (err) {
+    return json(res, 502, { error: { message: errorMessage(err, session.key) } });
   }
-
-  return json(res, 200, {
-    models: [],
-    source: 'none',
-    configured: Boolean(conn.key),
-    message: warning || 'Шлюз не вернул ни одной доступной модели.',
-  });
 }
 
 /* ------------------------------------------------------------------ chat -- */
 
 async function handleChat(req, res) {
-  const conn = connectionOf(req);
-  if (!conn.base) {
-    return json(res, 503, { error: { message: 'Не указан адрес шлюза. Откройте «Профиль» → «Подключение».' } });
-  }
-  if (!conn.key) {
-    return json(res, 503, { error: { message: 'Не указан ключ API. Откройте «Профиль» → «Подключение».' } });
-  }
+  const session = sessionFor(req, res);
+  if (!session) return json(res, 401, { error: { message: 'Подключите API-ключ Noxen в профиле.' } });
 
   let body;
   try {
@@ -360,13 +418,20 @@ async function handleChat(req, res) {
   }
 
   const model = typeof body.model === 'string' ? body.model.trim() : '';
-  if (!model) return json(res, 400, { error: { message: 'Не выбрана модель' } });
+  if (!model) return json(res, 400, { error: { message: 'Не выбрана модель.' } });
+  if (!session.modelIds.has(model)) {
+    return json(res, 400, { error: { message: 'Эта модель не входит в доступный текущему ключу каталог Noxen. Обновите список моделей.' } });
+  }
   if (!Array.isArray(body.messages) || !body.messages.length) {
-    return json(res, 400, { error: { message: 'Нет сообщений для отправки' } });
+    return json(res, 400, { error: { message: 'Нет сообщений для отправки.' } });
   }
 
-  const payload = { ...body, model, stream: true };
-  delete payload.apiKey;
+  const payload = {
+    model,
+    messages: body.messages,
+    stream: true,
+    max_tokens: 8192,
+  };
 
   const controller = new AbortController();
   // Клиент ушёл (закрыл вкладку или нажал «Остановить») — прерываем апстрим.
@@ -376,10 +441,9 @@ async function handleChat(req, res) {
 
   let upstream;
   try {
-    upstream = await requestUpstream(conn.base + '/chat/completions', {
+    upstream = await noxenRequest(session.key, 'chat/completions', {
       method: 'POST',
       headers: {
-        Authorization: 'Bearer ' + conn.key,
         'Content-Type': 'application/json',
         Accept: 'text/event-stream',
       },
@@ -389,30 +453,18 @@ async function handleChat(req, res) {
     });
   } catch (err) {
     if (controller.signal.aborted || res.destroyed) return;
-    return json(res, 502, { error: { message: 'Шлюз недоступен: ' + errorMessage(err) } });
+    return json(res, 502, { error: { message: 'Noxen недоступен: ' + errorMessage(err, session.key) } });
   }
 
   const contentType = String(upstream.headers['content-type'] || '');
 
   if (!upstream.ok) {
-    let detail = 'Шлюз ответил ошибкой ' + upstream.status;
-    try {
-      const text = await upstream.text();
-      try {
-        const data = JSON.parse(text);
-        const nested = data && data.error;
-        if (nested && nested.message) detail = nested.message;
-        else if (data && data.detail) detail = data.detail;
-      } catch (err) {
-        if (text) detail = text.slice(0, 400);
-      }
-    } catch (err) {
-      /* тело не прочиталось */
-    }
-    return json(res, upstream.status === 429 ? 429 : 502, { error: { message: detail, status: upstream.status } });
+    const failure = await upstreamFailure(upstream, session.key);
+    const status = failure.status >= 400 && failure.status <= 599 ? failure.status : 502;
+    return json(res, status, { error: { message: failure.message, status: failure.status } });
   }
 
-  /* Не-SSE ответ (прокси или провайдер проигнорировал stream) отдаём как есть. */
+  /* Не-SSE ответ отдаём как есть: некоторые совместимые серверы игнорируют stream. */
   if (!contentType.includes('text/event-stream')) {
     const text = await upstream.text();
     res.writeHead(200, {
@@ -440,7 +492,7 @@ async function handleChat(req, res) {
   } catch (err) {
     if (!controller.signal.aborted) {
       try {
-        res.write('data: ' + JSON.stringify({ error: { message: errorMessage(err) } }) + '\n\n');
+        res.write('data: ' + JSON.stringify({ error: { message: errorMessage(err, session.key) } }) + '\n\n');
       } catch (writeErr) {
         /* соединение уже закрыто */
       }
@@ -500,18 +552,23 @@ const server = http.createServer(async (req, res) => {
   }
 
   try {
+    if (pathname === '/api/connection') return await handleConnection(req, res);
     if (pathname === '/api/status') {
-      const conn = connectionOf(req);
+      if (req.method !== 'GET') return json(res, 405, { error: { message: 'Нужен GET' } });
+      const session = sessionFor(req, res);
+      if (!session && sessionIdFrom(req)) setSessionCookie(req, res, '', true);
       return json(res, 200, {
         ok: true,
-        base: conn.base,
-        baseFromEnv: conn.baseFromEnv,
-        keyFromEnv: conn.keyFromEnv,
-        hasKey: Boolean(conn.key),
-        ready: Boolean(conn.base && conn.key),
+        provider: 'Noxen',
+        hasKey: Boolean(session),
+        ready: Boolean(session),
       });
     }
     if (pathname === '/api/models') return await handleModels(req, res);
+    if (pathname === '/api/usage') {
+      if (req.method !== 'GET') return json(res, 405, { error: { message: 'Нужен GET' } });
+      return await handleUsage(req, res);
+    }
     if (pathname === '/api/chat') {
       if (req.method !== 'POST') return json(res, 405, { error: { message: 'Нужен POST' } });
       return await handleChat(req, res);
@@ -522,7 +579,7 @@ const server = http.createServer(async (req, res) => {
     }
     return await serveStatic(pathname, res);
   } catch (err) {
-    console.error('[nexon] ' + (err && err.stack ? err.stack : err));
+    console.error('[nexon] ' + errorMessage(err));
     if (!res.headersSent) json(res, 500, { error: { message: errorMessage(err) } });
     else res.end();
   }
@@ -530,8 +587,8 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, HOST, () => {
   console.log('[nexon] слушает http://' + HOST + ':' + PORT);
-  console.log('[nexon] шлюз: ' + (envBase() || 'не задан (задаётся в профиле)'));
-  console.log('[nexon] ключ: ' + (envKey() ? 'из окружения' : 'не задан (задаётся в профиле)'));
+  console.log('[nexon] API-провайдер: Noxen (' + NOXEN_BASE + ')');
+  console.log('[nexon] API-ключи хранятся только в изолированных серверных сессиях.');
 });
 
 for (const signal of ['SIGTERM', 'SIGINT']) {

@@ -20,7 +20,7 @@ export function homeScreen({ status, onStart, onOpenIdeas, onOpenProfile }) {
   hero.appendChild(el('h1', { class: 'hero-title', html: 'Все нейросети<br />в одном чате' }));
   hero.appendChild(el('p', {
     class: 'hero-sub',
-    text: 'Один диалог — все подключённые модели шлюза. Выбирайте модель под задачу и не теряйте историю.',
+    text: 'Один диалог — доступные модели Noxen. Выбирайте модель под задачу и не теряйте историю.',
   }));
   scroll.appendChild(hero);
 
@@ -34,14 +34,14 @@ export function homeScreen({ status, onStart, onOpenIdeas, onOpenProfile }) {
     el('div', {
       class: 'status-card-title',
       text: connected
-        ? (modelState.list.length ? modelState.list.length + ' моделей доступно' : 'Шлюз подключён')
-        : 'Подключите шлюз',
+        ? (modelState.list.length ? modelState.list.length + ' моделей доступно' : 'Noxen подключён')
+        : 'Подключите Noxen',
     }),
     el('div', {
       class: 'status-card-sub',
       text: connected
-        ? (stats.requests ? stats.requests + ' ответов · ' + stats.chats + ' диалогов' : 'Ключ и адрес приняты — можно начинать')
-        : 'Укажите адрес и ключ API в профиле',
+        ? (stats.requests ? stats.requests + ' ответов · ' + stats.chats + ' диалогов' : 'Ключ подтверждён — можно начинать')
+        : 'Введите личный ключ Noxen в профиле',
     }),
   ]);
   const chevron = el('span', { class: 'status-card-chevron' });
@@ -74,7 +74,7 @@ export function homeScreen({ status, onStart, onOpenIdeas, onOpenProfile }) {
 
   scroll.appendChild(el('p', {
     class: 'home-note',
-    text: 'Ответы приходят от моделей, подключённых к вашему шлюзу. Nexon Store не подменяет их и не придумывает ответы.',
+    text: 'Ответы приходят от моделей Noxen. Nexon Store не подменяет их и не придумывает ответы.',
   }));
 
   function updateModelTile() {

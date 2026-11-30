@@ -1,10 +1,11 @@
-// Один ход диалога: реальный стрим из шлюза, остановка, повтор, авто-название.
+// Один ход диалога: реальный поток Noxen, остановка, повтор, автоназвание.
 // Живёт вне view — переход по экранам не убивает генерацию, а вернувшись в чат
 // интерфейс снова подписывается на уже идущий поток.
 
 import { store } from './store.js';
 import { streamChat, trimHistory } from './api.js';
 import { findModel } from './models.js';
+import { refreshUsage } from './usage.js';
 
 const turns = new Map(); // chatId -> активный ход: { messageId, abort, stopped }
 const subscribers = new Map(); // chatId -> Set(listener), живут дольше одного хода
@@ -104,7 +105,7 @@ export function startTurn(chatId) {
 
   const modelInfo = findModel(model);
   if (modelInfo && modelInfo.available === false) {
-    emitErrorOnce(chatId, 'Модель «' + model + '» недоступна на шлюзе. Выберите другую.');
+    emitErrorOnce(chatId, 'Модель «' + model + '» недоступна в каталоге Noxen. Выберите другую.');
     return false;
   }
 
@@ -171,6 +172,7 @@ export function startTurn(chatId) {
       }
       store.touchChat(chatId);
       store.flush();
+      refreshUsage();
       emit(turn, { type: 'done', message: msg, elapsed: Date.now() - started });
       finish(turn);
     },
@@ -186,6 +188,7 @@ export function startTurn(chatId) {
         }
       }
       store.flush();
+      refreshUsage();
       emit(turn, { type: 'error', message: msg, error: err });
       finish(turn);
     },
@@ -215,12 +218,12 @@ function emitErrorOnce(chatId, message) {
 export function friendlyError(err) {
   const status = err && err.status;
   const text = (err && err.message) || '';
-  if (status === 401) return 'Ключ не принят шлюзом. Проверьте ключ в «Профиле» → «Подключение».';
-  if (status === 402) return 'Закончился баланс шлюза. Активируйте код пополнения в кабинете провайдера.';
-  if (status === 403) return 'Доступ к модели закрыт на стороне шлюза.';
-  if (status === 429) return 'Слишком много запросов. Подождите минуту и повторите.';
-  if (status === 404) return 'Модель не найдена на шлюзе. Выберите другую модель.';
-  if (status >= 500) return 'Шлюз ответил ошибкой (' + status + '). Попробуйте другую модель.';
+  if (status === 401) return 'Ключ Noxen не принят. Проверьте его в «Профиле» → «Подключение». ' + (text || '');
+  if (status === 402) return 'Баланс или лимит Noxen исчерпан. Проверьте остаток единиц в профиле. ' + (text || '');
+  if (status === 403) return 'Доступ к этой модели Noxen закрыт для текущего ключа. ' + (text || '');
+  if (status === 429) return 'Noxen ограничил частоту запросов или занятость ключа. Подождите и повторите. ' + (text || '');
+  if (status === 404) return 'Модель не найдена в каталоге Noxen. Обновите список и выберите доступную модель.';
+  if (status >= 500) return 'Noxen ответил ошибкой (' + status + '). Попробуйте повторить запрос. ' + (text || '');
   if (err && err.offline) return 'Нет сети. Проверьте подключение к интернету.';
   if (err && err.name === 'AbortError') return 'Генерация остановлена.';
   return text || 'Не удалось получить ответ. Попробуйте ещё раз.';

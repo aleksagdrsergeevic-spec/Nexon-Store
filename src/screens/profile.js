@@ -1,4 +1,4 @@
-// Экран «Профиль»: подключение к шлюзу, модель по умолчанию, данные и справка.
+// Экран «Профиль»: подключение Noxen, модель по умолчанию, данные и справка.
 
 import { el, relativeTime, formatNum, toast } from '../dom.js';
 import { icon } from '../icons.js';
@@ -6,6 +6,7 @@ import { store, exportAll } from '../store.js';
 import { modelState, compactName } from '../models.js';
 import { openConnectionSheet } from '../dialogs.js';
 import { confirmSheet, openSheet } from '../sheets.js';
+import { usageState, refreshUsage, subscribeUsage } from '../usage.js';
 
 function row({ iconName, title, sub, value, onClick, danger, right }) {
   // Без обработчика это не кнопка, а строка с данными — не притворяемся кнопкой.
@@ -37,7 +38,7 @@ export function profileScreen({ status, onReloadStatus, onPickModel, onClearHist
       el('span', { class: 'logo-mark', text: 'N' }),
       el('div', {}, [
         el('div', { class: 'profile-name', text: 'Nexon Store' }),
-        el('div', { class: 'profile-sub', text: 'AI-чат поверх вашего шлюза моделей' }),
+        el('div', { class: 'profile-sub', text: 'AI-чат через единый API Noxen' }),
       ]),
     ]),
   ]);
@@ -47,7 +48,6 @@ export function profileScreen({ status, onReloadStatus, onPickModel, onClearHist
   const connSection = el('div', { class: 'section' });
   connSection.appendChild(el('div', { class: 'section-title', text: 'Подключение' }));
 
-  const conn = store.settings().connection;
   const connCard = el('div', { class: 'card' });
 
   const statusRow = el('div', { class: 'row' });
@@ -55,16 +55,16 @@ export function profileScreen({ status, onReloadStatus, onPickModel, onClearHist
   statusRow.append(
     el('span', { class: 'row-icon', style: 'background:transparent' }, [dot]),
     el('div', { class: 'row-main' }, [
-      el('div', { class: 'row-title', text: status.ready ? 'Шлюз подключён' : 'Шлюз не подключён' }),
-      el('div', { class: 'row-sub', text: status.base || 'адрес не задан' }),
+      el('div', { class: 'row-title', text: status.hasKey ? 'Noxen подключён' : 'Noxen не подключён' }),
+      el('div', { class: 'row-sub', text: 'Фиксированный API: https://noxen.us/v1' }),
     ]),
   );
   connCard.appendChild(statusRow);
 
   connCard.appendChild(row({
     iconName: 'key',
-    title: 'Адрес и ключ API',
-    sub: status.serverConfigured ? 'Заданы на сервере в переменных окружения' : (conn.key ? 'Ключ сохранён в этом браузере' : 'Ключ не задан'),
+    title: 'API-ключ Noxen',
+    sub: status.hasKey ? 'Ключ подтверждён; хранится в HttpOnly-сессии сервера' : 'Подключите личный ключ nx-…',
     value: modelState.list.length ? modelState.list.length + ' мод.' : '',
     onClick: () => openConnectionSheet({
       status,
@@ -94,6 +94,46 @@ export function profileScreen({ status, onReloadStatus, onPickModel, onClearHist
 
   connSection.appendChild(connCard);
   body.appendChild(connSection);
+
+  /* баланс Noxen: сервер возвращает только остаток единиц по ключу. */
+  const balanceSection = el('div', { class: 'section' });
+  balanceSection.appendChild(el('div', { class: 'section-title', text: 'Баланс Noxen' }));
+  const balanceCard = el('div', { class: 'card' });
+  const balanceRow = row({
+    iconName: 'coins',
+    title: 'Осталось единиц',
+    sub: 'Остаток для текущего API-ключа',
+    value: 'Баланс недоступен',
+  });
+  const refreshBalanceRow = row({
+    iconName: 'refresh',
+    title: 'Обновить баланс',
+    sub: 'Ещё не запрашивался',
+    onClick: async () => {
+      await refreshUsage();
+      paintUsage();
+      toast(usageState.available ? 'Баланс Noxen обновлён' : 'Баланс недоступен', usageState.available ? 'success' : 'error');
+    },
+  });
+  balanceCard.append(balanceRow, refreshBalanceRow);
+  balanceSection.appendChild(balanceCard);
+  body.appendChild(balanceSection);
+
+  function paintUsage() {
+    const value = balanceRow.querySelector('.row-value');
+    const subtitle = balanceRow.querySelector('.row-sub');
+    const refreshSubtitle = refreshBalanceRow.querySelector('.row-sub');
+    if (value) value.textContent = usageState.available ? formatNum(usageState.remaining) + ' ед.' : 'Баланс недоступен';
+    if (subtitle) subtitle.textContent = usageState.available
+      ? 'Остаток единиц по текущему ключу Noxen'
+      : (usageState.error || (status.hasKey ? 'Сервер не вернул остаток' : 'Подключите API-ключ Noxen.'));
+    if (refreshSubtitle) refreshSubtitle.textContent = usageState.loading
+      ? 'Запрашиваем Noxen…'
+      : usageState.updatedAt ? 'Обновлено ' + relativeTime(usageState.updatedAt) : 'Нажмите, чтобы запросить остаток';
+  }
+  const unsubscribeUsage = subscribeUsage(paintUsage);
+  paintUsage();
+  if (status.hasKey) refreshUsage();
 
   /* модель */
   const modelSection = el('div', { class: 'section' });
@@ -130,7 +170,7 @@ export function profileScreen({ status, onReloadStatus, onPickModel, onClearHist
   dataCard.appendChild(row({
     iconName: 'coins',
     title: 'Статистика',
-    sub: store.state.chats.length + ' диалогов · ' + store.stats().requests + ' ответов',
+    sub: 'История этого браузера · ' + store.state.chats.length + ' диалогов · ' + store.stats().requests + ' ответов',
     value: '≈' + formatNum(store.stats().tokens) + ' ток.',
   }));
   dataCard.appendChild(row({
@@ -183,13 +223,13 @@ export function profileScreen({ status, onReloadStatus, onPickModel, onClearHist
   aboutCard.appendChild(row({
     iconName: 'alert',
     title: 'Как это работает',
-    sub: 'Запросы идут в ваш OpenAI-совместимый шлюз',
+    sub: 'Все запросы идут через Noxen API',
     onClick: () => openSheet({
       title: 'Как это работает',
       body: el('div', { style: 'padding:4px 12px 10px;font-size:13.5px;line-height:1.6;color:var(--text-soft)' }, [
-        el('p', { text: 'Nexon Store — клиент к OpenAI-совместимому API. Адрес и ключ шлюза задаются на сервере приложения или вводятся вами в «Подключении».' }),
-        el('p', { text: 'Список моделей запрашивается у шлюза на лету: /v1/models и публичный каталог /api/models. Модель из этого списка уходит в каждом запросе.' }),
-        el('p', { text: 'Ответы стримятся по SSE и показываются по мере генерации. Остановка прерывает запрос на сервере.' }),
+        el('p', { text: 'Nexon Store использует только Noxen API по фиксированному адресу https://noxen.us/v1. Адрес нельзя изменить в приложении.' }),
+        el('p', { text: 'Список доступных текущему ключу моделей загружается из Noxen GET /v1/models. Запросы чата идут на POST /v1/chat/completions.' }),
+        el('p', { text: 'API-ключ проверяется через GET /v1/check, затем хранится только в памяти изолированной HttpOnly-сессии сервера. После перезапуска сервера ключ нужно подключить заново. Ответы стримятся по SSE.' }),
         el('p', { text: 'История диалогов хранится только в этом браузере (localStorage) — на сервер она не уходит и между устройствами не синхронизируется.' }),
         el('p', { text: 'Вложения: изображения уходят как image_url в формате OpenAI vision, текстовые файлы вставляются в текст сообщения. Другие форматы отклоняются, модель их не получает.' }),
       ]),
@@ -203,16 +243,16 @@ export function profileScreen({ status, onReloadStatus, onPickModel, onClearHist
   aboutSection.appendChild(aboutCard);
   body.appendChild(aboutSection);
 
-  const version = el('p', { class: 'home-note', text: 'Данные не уходят третьим лицам, кроме запросов к вашему шлюзу моделей.' });
+  const version = el('p', { class: 'home-note', text: 'Модели доступны через единый провайдер Noxen. История диалогов остаётся в этом браузере.' });
   body.appendChild(version);
 
   function paintStatus() {
-    const ready = status.ready;
+    const ready = Boolean(status.hasKey);
     dot.className = 'dot ' + (ready ? 'dot--ok' : 'dot--bad');
     const titleEl = statusRow.querySelector('.row-title');
     const subEl = statusRow.querySelector('.row-sub');
-    if (titleEl) titleEl.textContent = ready ? 'Шлюз подключён' : 'Шлюз не подключён';
-    if (subEl) subEl.textContent = status.base || 'адрес не задан';
+    if (titleEl) titleEl.textContent = ready ? 'Noxen подключён' : 'Noxen не подключён';
+    if (subEl) subEl.textContent = 'Фиксированный API: https://noxen.us/v1';
     const modeRow = modelCard.querySelectorAll('.row')[1];
     if (modeRow) {
       const value = modeRow.querySelector('.row-value');
@@ -221,5 +261,5 @@ export function profileScreen({ status, onReloadStatus, onPickModel, onClearHist
   }
 
   view.appendChild(body);
-  return { view, repaint: paintStatus };
+  return { view, repaint: paintStatus, destroy: unsubscribeUsage };
 }

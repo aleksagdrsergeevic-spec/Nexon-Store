@@ -1,73 +1,67 @@
-// Клиент к OpenAI-совместимому шлюзу через собственный прокси /api.
-// Прокси держит ключ на сервере, добавляет CORS и переписывает ошибки.
-
-const CONN_HEADERS = () => {
-  const headers = {};
-  // Ключ и адрес из «Профиля» уходят только в наш же прокси, никогда наружу.
-  const conn = readConnection();
-  if (conn.base) headers['X-Nexon-Base'] = conn.base;
-  if (conn.key) headers['X-Nexon-Key'] = conn.key;
-  return headers;
-};
-
-let connectionProvider = () => ({ base: '', key: '' });
-
-export function setConnectionProvider(fn) {
-  connectionProvider = fn;
-}
-
-function readConnection() {
-  try {
-    return connectionProvider() || { base: '', key: '' };
-  } catch (err) {
-    return { base: '', key: '' };
-  }
-}
-
-function headers() {
-  return { Accept: 'application/json', ...CONN_HEADERS() };
-}
+// Клиент Noxen через same-origin прокси. API-ключ передаётся только при
+// подключении, затем хранится в HttpOnly-сессии сервера.
 
 async function readError(response) {
   let message = 'Ошибка ' + response.status;
-  let status = response.status;
   try {
     const data = await response.json();
-    const body = data && (data.error || data);
-    if (body && body.message) message = body.message;
-    if (body && body.status) status = body.status;
+    const body = data && data.error !== undefined ? data.error : data;
+    if (typeof body === 'string') message = body;
+    else if (body && typeof body.message === 'string') message = body.message;
   } catch (err) {
     /* ответ без JSON */
   }
-  return { message, status };
+  return { message, status: response.status };
 }
 
-/* --------------------------------------------------------------- status -- */
-
-export async function fetchStatus() {
-  const response = await fetch('/api/status', { headers: headers(), cache: 'no-store' });
-  if (!response.ok) throw new Error('Не удалось получить состояние подключения');
-  return response.json();
-}
-
-/* --------------------------------------------------------------- models -- */
-
-export async function fetchModels() {
-  const response = await fetch('/api/models', { headers: headers(), cache: 'no-store' });
+async function requestJson(url, options = {}) {
+  let response;
+  try {
+    response = await fetch(url, { cache: 'no-store', ...options });
+  } catch (err) {
+    throw Object.assign(new Error('Не удалось связаться с сервером Nexon Store. Проверьте интернет и повторите.'), { retryable: true });
+  }
   if (!response.ok) {
     const err = await readError(response);
-    throw Object.assign(new Error(err.message), { status: err.status });
+    throw Object.assign(new Error(err.message), { status: err.status, retryable: err.status >= 500 });
   }
-  return response.json();
+  try {
+    return await response.json();
+  } catch (err) {
+    throw new Error('Сервер Nexon Store вернул некорректный ответ.');
+  }
+}
+
+export function connectNoxen(apiKey) {
+  return requestJson('/api/connection', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ apiKey }),
+  });
+}
+
+export function disconnectNoxen() {
+  return requestJson('/api/connection', { method: 'DELETE', headers: { Accept: 'application/json' } });
+}
+
+export function fetchStatus() {
+  return requestJson('/api/status', { headers: { Accept: 'application/json' } });
+}
+
+export function fetchModels() {
+  return requestJson('/api/models', { headers: { Accept: 'application/json' } });
+}
+
+export function fetchUsage() {
+  return requestJson('/api/usage', { headers: { Accept: 'application/json' } });
 }
 
 /* ----------------------------------------------------------------- chat -- */
 
-// Параметры, которые принимают все провайдеры шлюза. max_tokens не задаём:
-// у разных апстримов разные дефолты и лимиты, а обрезать длинный ответ молча
-// хуже, чем получить его целиком.
+// Noxen подтверждает совместимость max_tokens; temperature намеренно не
+// отправляем, поскольку сервер публично не подтверждает поддержку параметра.
 const DEFAULTS = {
-  temperature: 0.7,
+  max_tokens: 8192,
 };
 
 /**
@@ -117,7 +111,7 @@ export function streamChat({ model, messages, attachments = [], signal, onDelta,
     try {
       response = await fetch('/api/chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...CONN_HEADERS() },
+        headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
         body: JSON.stringify(payload),
         signal: controller.signal,
       });
@@ -135,7 +129,7 @@ export function streamChat({ model, messages, attachments = [], signal, onDelta,
 
     const type = response.headers.get('content-type') || '';
 
-    // Не-SSE ответ: шлюз проигнорировал stream и вернул целый JSON.
+    // Не-SSE ответ: Noxen проигнорировал stream и вернул целый JSON.
     if (!type.includes('text/event-stream')) {
       try {
         const data = await response.json();
@@ -150,7 +144,7 @@ export function streamChat({ model, messages, attachments = [], signal, onDelta,
         if (choice && choice.finish_reason) finishReason = choice.finish_reason;
         return finish();
       } catch (err) {
-        return fail(new Error('Шлюз вернул неожиданный ответ'));
+        return fail(new Error('Noxen вернул неожиданный ответ'));
       }
     }
 
@@ -180,7 +174,7 @@ export function streamChat({ model, messages, attachments = [], signal, onDelta,
         return false;
       }
       if (chunk && chunk.error) {
-        fail(new Error(chunk.error.message || 'Ошибка шлюза'));
+        fail(new Error(chunk.error.message || 'Ошибка Noxen'));
         return true;
       }
       if (chunk && chunk.model) model_ = chunk.model;
@@ -237,7 +231,7 @@ function networkError(err) {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return Object.assign(new Error('Нет подключения к сети. Проверьте интернет.'), { offline: true, retryable: true });
   }
-  return Object.assign(new Error('Не удалось связаться со шлюзом: ' + (err && err.message ? err.message : 'сеть')), { retryable: true });
+  return Object.assign(new Error('Не удалось связаться с Noxen: ' + (err && err.message ? err.message : 'сеть')), { retryable: true });
 }
 
 /* ------------------------------------------------------- message shaping -- */

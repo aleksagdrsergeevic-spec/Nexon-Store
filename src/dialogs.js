@@ -3,6 +3,7 @@
 import { el, relativeTime, toast } from './dom.js';
 import { icon } from './icons.js';
 import { store } from './store.js';
+import { connectNoxen, disconnectNoxen } from './api.js';
 import { openSheet, actionSheet, promptSheet, confirmSheet } from './sheets.js';
 
 function iconNode(name, size) {
@@ -140,110 +141,88 @@ export function openChatActions({ chat, onRename, onDelete, onNew, onHistory, on
 }
 
 export function openConnectionSheet({ status, onSaved }) {
-  const baseInput = el('input', {
-    class: 'field-input',
-    type: 'url',
-    inputmode: 'url',
-    placeholder: 'https://api.example.com/v1',
-    autocomplete: 'off',
-    spellcheck: 'false',
-  });
   const keyInput = el('input', {
     class: 'field-input',
     type: 'password',
-    placeholder: 'sk-…',
-    autocomplete: 'off',
+    placeholder: 'nx-…',
+    autocomplete: 'new-password',
     spellcheck: 'false',
   });
-
-  const conn = store.settings().connection;
-  baseInput.value = conn.base || status.base || '';
-  keyInput.value = conn.key || '';
-
   const result = el('div', { class: 'field-hint' });
-  const testBtn = el('button', { class: 'btn btn--ghost btn--full', type: 'button', text: 'Проверить' });
-
+  const connectBtn = el('button', { class: 'btn btn--primary btn--full', type: 'button', text: 'Проверить и подключить' });
+  const cancelBtn = el('button', { class: 'btn btn--ghost btn--full', type: 'button', text: 'Отмена' });
+  const controls = el('div', { class: 'sheet-buttons' }, [cancelBtn, connectBtn]);
+  const disconnectBtn = status.hasKey
+    ? el('button', { class: 'btn btn--ghost btn--full', type: 'button', text: 'Отключить текущий ключ', onclick: disconnect })
+    : null;
   const body = el('div', {}, [
-    status.serverConfigured
-      ? el('div', { class: 'field-hint', style: 'margin:0 6px 10px', text: 'Шлюз настроен на сервере: адрес и ключ берутся из переменных окружения, поля ниже не нужны.' })
-      : null,
+    el('div', { class: 'field-hint', style: 'margin:0 6px 12px', text: 'Провайдер: Noxen · OpenAI-compatible API · https://noxen.us/v1. Адрес фиксирован приложением и изменить его нельзя.' }),
     el('div', { class: 'sheet-field' }, [
-      el('label', { class: 'field-label', text: 'Адрес шлюза (OpenAI-совместимый)' }),
-      baseInput,
-      el('div', { class: 'field-hint', text: 'Корень API, например https://vash-server.ru/v1 — прокси добавит /models и /chat/completions.' }),
-    ]),
-    el('div', { class: 'sheet-field' }, [
-      el('label', { class: 'field-label', text: 'Ключ API' }),
+      el('label', { class: 'field-label', text: 'API-ключ Noxen' }),
       keyInput,
-      el('div', { class: 'field-hint', text: 'Ключ формата sk-… из кабинета шлюза. Он хранится только в этом браузере и передаётся лишь на сервер Nexon Store, который добавляет его к запросу.' }),
+      el('div', { class: 'field-hint', text: 'Введите личный ключ Noxen формата nx-…. Он проверяется через Noxen и не сохраняется в браузере; приложение хранит его в отдельной HttpOnly-сессии сервера.' }),
     ]),
-    el('div', { class: 'sheet-buttons' }, [testBtn]),
     result,
-    el('div', { class: 'sheet-buttons' }, [
-      el('button', { class: 'btn btn--ghost btn--full', type: 'button', text: 'Отмена', onclick: () => sheet.close() }),
-      el('button', { class: 'btn btn--primary btn--full', type: 'button', text: 'Сохранить', onclick: save }),
-    ]),
+    controls,
+    disconnectBtn ? el('div', { class: 'sheet-buttons' }, [disconnectBtn]) : null,
   ]);
+  const sheet = openSheet({ title: 'Подключение Noxen', subtitle: 'Единый API-провайдер', body });
+  cancelBtn.addEventListener('click', () => sheet.close());
+  connectBtn.addEventListener('click', connect);
 
-  const sheet = openSheet({ title: 'Подключение', subtitle: 'OpenAI-совместимый шлюз', body });
-
-  function normalize(value) {
-    const raw = String(value || '').trim().replace(/\/+$/, '');
-    if (!raw) return '';
-    return /\/v\d+$/.test(raw) ? raw : raw + '/v1';
+  function showError(err) {
+    result.style.color = 'var(--bad)';
+    if (err && err.status === 401) result.textContent = 'Ключ Noxen не принят. Проверьте ключ и попробуйте снова.';
+    else if (err && err.status === 402) result.textContent = 'На ключе Noxen закончился баланс. Пополните его и повторите проверку.';
+    else result.textContent = (err && err.message) || 'Не удалось подключиться к Noxen. Повторите попытку.';
   }
 
-  function save() {
-    const base = normalize(baseInput.value);
-    const key = keyInput.value.trim();
-    if (!base && !status.serverConfigured) {
-      result.textContent = 'Укажите адрес шлюза.';
+  async function connect() {
+    const apiKey = keyInput.value.trim();
+    if (!apiKey) {
       result.style.color = 'var(--bad)';
+      result.textContent = 'Введите API-ключ Noxen.';
       return;
     }
-    if (base && !/^https:\/\//i.test(base)) {
-      result.textContent = 'Адрес должен начинаться с https://';
-      result.style.color = 'var(--bad)';
-      return;
-    }
-    store.setConnection({ base, key });
-    sheet.close();
-    toast('Подключение сохранено', 'success');
-    onSaved && onSaved({ base, key });
-  }
-
-  testBtn.addEventListener('click', async () => {
-    testBtn.disabled = true;
-    testBtn.innerHTML = '<span class="spinner" style="width:14px;height:14px"></span><span>Проверяем…</span>';
+    connectBtn.disabled = true;
+    cancelBtn.disabled = true;
+    connectBtn.innerHTML = '<span class="spinner" style="width:14px;height:14px"></span><span>Проверяем ключ и модели…</span>';
     result.style.color = 'var(--muted)';
     result.textContent = '';
     try {
-      // Проверяем введённые значения напрямую, не меняя сохранённые настройки.
-      const base = normalize(baseInput.value);
-      const key = keyInput.value.trim();
-      const headers = { Accept: 'application/json' };
-      if (base) headers['X-Nexon-Base'] = base;
-      if (key) headers['X-Nexon-Key'] = key;
-      const response = await fetch('/api/models', { headers, cache: 'no-store' });
-      const data = await response.json();
-      if (!response.ok) throw new Error((data && data.error && data.error.message) || 'Ошибка ' + response.status);
-      const count = Array.isArray(data.models) ? data.models.length : 0;
-      if (count) {
-        result.style.color = 'var(--ok)';
-        result.textContent = 'Связь есть: доступно ' + count + ' моделей (' +
-          (data.source === 'v1' ? 'каталог ключа' : 'публичный каталог шлюза') + ').';
-      } else {
-        result.style.color = 'var(--bad)';
-        result.textContent = data.message || data.warning || 'Шлюз не вернул ни одной модели.';
-      }
+      const data = await connectNoxen(apiKey);
+      keyInput.value = '';
+      result.style.color = 'var(--ok)';
+      result.textContent = data.modelCount
+        ? 'Ключ подтверждён. Доступно моделей: ' + data.modelCount + '.'
+        : 'Ключ подтверждён, но Noxen не вернул доступных моделей.';
+      sheet.close();
+      toast('Noxen подключён', 'success');
+      onSaved && onSaved({ connected: true });
     } catch (err) {
-      result.style.color = 'var(--bad)';
-      result.textContent = err.message || 'Проверка не удалась';
+      showError(err);
+      // Подключение могло заменить/сбросить серверную сессию; заново сверяем
+      // статус, модели и остаток, чтобы не показывать кэш прежнего ключа.
+      onSaved && onSaved({ connected: false });
     } finally {
-      testBtn.disabled = false;
-      testBtn.textContent = 'Проверить';
+      connectBtn.disabled = false;
+      cancelBtn.disabled = false;
+      connectBtn.textContent = 'Проверить и подключить';
     }
-  });
+  }
+
+  async function disconnect() {
+    if (disconnectBtn) disconnectBtn.disabled = true;
+    try {
+      await disconnectNoxen();
+      sheet.close();
+      toast('Ключ Noxen отключён');
+      onSaved && onSaved({ connected: false });
+    } catch (err) {
+      showError(err);
+      if (disconnectBtn) disconnectBtn.disabled = false;
+    }
+  }
 
   return sheet;
 }

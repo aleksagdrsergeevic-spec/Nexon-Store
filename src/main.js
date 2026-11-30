@@ -3,8 +3,8 @@
 
 import { $, toast, trackViewport } from './dom.js';
 import { store } from './store.js';
-import { setConnectionProvider } from './api.js';
-import { loadModels, modelState, pickDefault, compactName } from './models.js';
+import { loadModels, modelState, pickDefault, compactName, resetModels } from './models.js';
+import { refreshUsage, resetUsage } from './usage.js';
 import { startTurn } from './conversation.js';
 import { bottomNav } from './components/bottom-nav.js';
 import { homeScreen } from './screens/home.js';
@@ -21,14 +21,10 @@ const routeHistory = [];
 let telegramBackButton = null;
 
 const appState = {
-  status: { ready: false, base: '', serverConfigured: false },
+  status: { ready: false, hasKey: false, base: 'https://noxen.us/v1' },
   mount: null,
   draft: '',
 };
-
-// Прокси получает ключ и адрес из настроек этого браузера; на сервере они
-// могут быть заданы переменными окружения — тогда заголовки не нужны.
-setConnectionProvider(() => store.settings().connection);
 
 /* ---------------------------------------------------------------- router -- */
 
@@ -142,38 +138,34 @@ function sendIntoNewChat(mode, payload) {
 
 /* ------------------------------------------------------------- statuses -- */
 
-function connectionHeaders() {
-  const conn = store.settings().connection;
-  const headers = {};
-  if (conn.base) headers['X-Nexon-Base'] = conn.base;
-  if (conn.key) headers['X-Nexon-Key'] = conn.key;
-  return headers;
-}
-
 async function refreshStatus() {
   try {
-    const response = await fetch('/api/status', { headers: connectionHeaders(), cache: 'no-store' });
+    const response = await fetch('/api/status', { cache: 'no-store' });
     if (!response.ok) throw new Error('status ' + response.status);
     const data = await response.json();
     appState.status = {
       ready: Boolean(data.ready),
-      base: data.base || '',
-      serverConfigured: Boolean(data.baseFromEnv || data.keyFromEnv),
       hasKey: Boolean(data.hasKey),
+      base: 'https://noxen.us/v1',
     };
   } catch (err) {
-    appState.status = { ready: false, base: '', serverConfigured: false, hasKey: false };
+    appState.status = { ready: false, hasKey: false, base: 'https://noxen.us/v1' };
   }
   return appState.status;
 }
 
 async function ensureModels() {
-  await loadModels();
+  if (!appState.status.hasKey) {
+    resetModels();
+    if (store.settings().model) store.setSetting('model', '');
+    return;
+  }
+  await loadModels(true);
   const current = store.settings().model;
   const known = modelState.list.some((model) => model.id === current);
   if (!current || !known) {
     const next = pickDefault(modelState.list, current);
-    if (next && next !== current) store.setSetting('model', next);
+    if (next !== current) store.setSetting('model', next);
   }
 }
 
@@ -271,8 +263,12 @@ function render() {
     mount(profileScreen({
       status: appState.status,
       onReloadStatus: async () => {
+        resetModels();
+        resetUsage('Обновляем подключение Noxen…');
         await refreshStatus();
         await ensureModels();
+        if (appState.status.hasKey) await refreshUsage();
+        else resetUsage('Подключите API-ключ Noxen.');
         render();
       },
       onPickModel: () => {
@@ -301,6 +297,8 @@ async function boot() {
   trackViewport();
   await refreshStatus();
   await ensureModels();
+  if (appState.status.hasKey) await refreshUsage();
+  else resetUsage('Подключите API-ключ Noxen.');
 
   if (!location.hash) location.hash = '#/home';
   window.addEventListener('hashchange', render);
@@ -315,7 +313,7 @@ async function boot() {
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible') return;
-    if (!modelState.list.length) {
+    if (appState.status.hasKey && !modelState.list.length) {
       loadModels(true).then(() => {
         if (appState.mount && appState.mount.input && appState.mount.input.refreshModel) {
           appState.mount.input.refreshModel();

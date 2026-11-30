@@ -61,8 +61,8 @@ export function ideasScreen({ onUse, status }) {
         tpl.innerHTML = icon('key', 22);
         return tpl.content.firstElementChild;
       })(),
-      el('div', { class: 'empty-title', text: 'Шлюз не подключён' }),
-      el('div', { class: 'empty-text', text: 'Шаблоны готовы, но чтобы получить ответ, укажите адрес и ключ API в профиле.' }),
+      el('div', { class: 'empty-title', text: 'Noxen не подключён' }),
+      el('div', { class: 'empty-text', text: 'Шаблоны готовы, но чтобы получить ответ, подключите личный ключ Noxen в профиле.' }),
     ]));
   }
 
