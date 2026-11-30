@@ -9,7 +9,7 @@ const ADMIN_COOKIE = 'noxen_admin_sid';
 const ADMIN_TTL = 8 * 60 * 60 * 1000;
 const MAX_LOGIN_ATTEMPTS = 8;
 const LOGIN_WINDOW = 15 * 60 * 1000;
-const MAX_HISTORY_PAGE = 100;
+const STALE_TURN_MS = 5 * 60 * 1000;
 const MAX_STORED_TEXT = 500000;
 const loginAttempts = new Map();
 const adminSessions = new Map();
@@ -165,7 +165,7 @@ async function beginTurn(key, chatId, model, messages) {
   };
   database.requests.push(record);
   await persist();
-  return { record, buffer: '', decoder: new TextDecoder('utf-8'), assistantText: '', usage: null };
+  return { record, buffer: '', decoder: new TextDecoder('utf-8'), assistantText: '', usage: null, done: false };
 }
 
 function observeUsage(tracker, usage) {
@@ -177,7 +177,11 @@ function parseSseEvent(tracker, raw) {
   const dataLines = raw.split('\n').filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trim());
   if (!dataLines.length) return;
   const text = dataLines.join('\n');
-  if (!text || text === '[DONE]') return;
+  if (!text) return;
+  if (text === '[DONE]') {
+    tracker.done = true;
+    return;
+  }
   let data;
   try { data = JSON.parse(text); } catch (err) { return; }
   if (data && data.usage) observeUsage(tracker, data.usage);
@@ -214,7 +218,7 @@ async function finishTurn(tracker, status) {
   if (tracker.buffer.trim()) parseSseEvent(tracker, tracker.buffer);
   tracker.record.assistantMessage = redactSecrets(tracker.assistantText);
   tracker.record.usage = tracker.usage;
-  tracker.record.status = status || 'completed';
+  tracker.record.status = tracker.done ? 'completed' : status || 'completed';
   tracker.record.completedAt = Date.now();
   await persist();
 }
@@ -357,7 +361,9 @@ function publicHistoryRecord(record) {
     completedAt: record.completedAt,
     userMessage: record.userMessage,
     assistantMessage: record.assistantMessage,
-    status: record.status,
+    status: record.status === 'running' && Date.now() - record.createdAt > STALE_TURN_MS
+      ? 'incomplete'
+      : record.status,
     usage: record.usage,
   };
 }
@@ -457,7 +463,7 @@ async function handle(req, res, pathname, activeKeyIds = []) {
     return sendJson(res, 200, { authenticated: false });
   }
 
-  const getRoutes = ['/api/admin/dashboard', '/api/admin/history'];
+  const getRoutes = ['/api/admin/dashboard'];
   const postRoutes = ['/api/admin/key-search', '/api/admin/chat-history'];
   if (!getRoutes.includes(pathname) && !postRoutes.includes(pathname)) {
     return sendJson(res, 404, { error: { message: 'Неизвестный маршрут админ-панели' } });
@@ -498,14 +504,7 @@ async function handle(req, res, pathname, activeKeyIds = []) {
   }
 
   if (pathname === '/api/admin/dashboard') return sendJson(res, 200, aggregates(activeKeyIds));
-
-  const url = new URL(req.url, 'http://localhost');
-  const requestedLimit = Number.parseInt(url.searchParams.get('limit') || '50', 10);
-  const requestedOffset = Number.parseInt(url.searchParams.get('offset') || '0', 10);
-  const limit = Number.isFinite(requestedLimit) ? Math.min(MAX_HISTORY_PAGE, Math.max(1, requestedLimit)) : 50;
-  const offset = Number.isFinite(requestedOffset) ? Math.max(0, requestedOffset) : 0;
-  const items = database.requests.slice().sort((a, b) => b.createdAt - a.createdAt).slice(offset, offset + limit).map(publicHistoryRecord);
-  return sendJson(res, 200, { items, total: database.requests.length, offset, limit });
+  return sendJson(res, 404, { error: { message: 'Неизвестный маршрут админ-панели' } });
 }
 
 module.exports = {

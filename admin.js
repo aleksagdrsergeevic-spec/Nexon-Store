@@ -1,9 +1,6 @@
 'use strict';
 
 const $ = (id) => document.getElementById(id);
-const PAGE_SIZE = 40;
-let pageOffset = 0;
-let totalHistory = 0;
 let currentLookupId = '';
 
 function formatNumber(value) {
@@ -93,34 +90,15 @@ function usageLabel(usage) {
   return 'Вход: ' + prompt + ' · Выход: ' + completion + ' · Всего: ' + total;
 }
 
-function renderHistory(items, total, offset) {
-  const list = $('historyList');
-  list.replaceChildren();
-  totalHistory = total;
-  $('emptyHistory').classList.toggle('hidden', items.length > 0);
-  $('historyMeta').textContent = total ? 'Записи ' + (offset + 1) + '–' + Math.min(offset + items.length, total) + ' из ' + formatNumber(total) : 'Пока нет запросов';
-  $('prevPage').disabled = offset <= 0;
-  $('nextPage').disabled = offset + items.length >= total;
-
-  for (const item of items) {
-    const details = node('details', 'history-entry');
-    const summary = document.createElement('summary');
-    const topline = node('div', 'history-topline');
-    topline.append(
-      node('span', '', formatDate(item.createdAt) + ' · ' + item.model),
-      node('span', 'history-meta', item.fingerprint + ' · чат ' + item.chatId + ' · ' + usageLabel(item.usage)),
-    );
-    summary.append(topline, node('p', 'history-prompt', item.userMessage || '[пустое сообщение]'));
-
-    const content = node('div', 'history-content');
-    const userBlock = node('section', 'message-block');
-    userBlock.append(node('strong', '', 'Запрос'), node('pre', '', item.userMessage || '[пустое сообщение]'));
-    const answerBlock = node('section', 'message-block');
-    answerBlock.append(node('strong', '', 'Ответ · ' + item.status), node('pre', '', item.assistantMessage || (item.status === 'running' ? 'Генерация ещё идёт' : 'Ответ не сохранён')));
-    content.append(userBlock, answerBlock);
-    details.append(summary, content);
-    list.appendChild(details);
-  }
+function turnStatusLabel(status) {
+  const labels = {
+    completed: 'Готово',
+    running: 'Выполняется',
+    stopped: 'Остановлено',
+    incomplete: 'Ответ не сохранён',
+    error: 'Ошибка',
+  };
+  return labels[status] || status || 'Неизвестно';
 }
 
 function renderKeySearch(data) {
@@ -179,7 +157,7 @@ async function loadChatHistory(chatId, selectedButton) {
     $('chatTranscriptMeta').textContent = data.turns.length + ' ходов диалога';
     for (const turn of data.turns) {
       const entry = node('article', 'chat-turn');
-      entry.append(node('div', 'chat-turn-heading', formatDate(turn.createdAt) + ' · ' + turn.model + ' · ' + turn.status));
+      entry.append(node('div', 'chat-turn-heading', formatDate(turn.createdAt) + ' · ' + turn.model + ' · ' + turnStatusLabel(turn.status)));
       const userBlock = node('section', 'message-block');
       userBlock.append(node('strong', '', 'Запрос'), node('pre', '', turn.userMessage || '[пустое сообщение]'));
       const answerBlock = node('section', 'message-block');
@@ -193,16 +171,10 @@ async function loadChatHistory(chatId, selectedButton) {
   }
 }
 
-async function loadHistory() {
-  const data = await api('/api/admin/history?limit=' + PAGE_SIZE + '&offset=' + pageOffset);
-  renderHistory(data.items || [], data.total || 0, data.offset || 0);
-}
-
 async function loadDashboard() {
   const dashboard = await api('/api/admin/dashboard');
   renderSummary(dashboard.totals);
   renderKeys(dashboard.keys || []);
-  await loadHistory();
 }
 
 async function enterDashboard(previewAccess = false) {
@@ -211,7 +183,7 @@ async function enterDashboard(previewAccess = false) {
     await loadDashboard();
   } catch (error) {
     if (error.status === 401) return showLogin('Сессия завершилась. Войдите снова.');
-    $('historyMeta').textContent = error.message;
+    $('keySearchMessage').textContent = error.message;
   }
 }
 
@@ -227,7 +199,6 @@ $('loginForm').addEventListener('submit', async (event) => {
       body: JSON.stringify({ password: $('password').value }),
     });
     $('password').value = '';
-    pageOffset = 0;
     await enterDashboard();
   } catch (error) {
     showLogin(error.message);
@@ -261,19 +232,8 @@ $('keySearchForm').addEventListener('submit', async (event) => {
 
 $('refreshButton').addEventListener('click', () => loadDashboard().catch((error) => {
   if (error.status === 401) showLogin('Сессия завершилась. Войдите снова.');
-  else $('historyMeta').textContent = error.message;
+  else $('keySearchMessage').textContent = error.message;
 }));
-
-$('prevPage').addEventListener('click', () => {
-  pageOffset = Math.max(0, pageOffset - PAGE_SIZE);
-  loadHistory().catch((error) => { $('historyMeta').textContent = error.message; });
-});
-
-$('nextPage').addEventListener('click', () => {
-  if (pageOffset + PAGE_SIZE >= totalHistory) return;
-  pageOffset += PAGE_SIZE;
-  loadHistory().catch((error) => { $('historyMeta').textContent = error.message; });
-});
 
 $('logoutButton').addEventListener('click', async () => {
   try { await api('/api/admin/logout', { method: 'POST' }); } catch (err) { /* clear local view anyway */ }

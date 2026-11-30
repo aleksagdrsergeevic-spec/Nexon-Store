@@ -651,6 +651,7 @@ async function handleChat(req, res) {
     for await (const chunk of upstream.body) {
       admin.observeSseChunk(tracker, chunk);
       res.write(chunk);
+      if (tracker.done) break;
     }
   } catch (err) {
     streamError = !controller.signal.aborted;
@@ -662,7 +663,7 @@ async function handleChat(req, res) {
       }
     }
   }
-  await admin.finishTurn(tracker, controller.signal.aborted ? 'stopped' : streamError ? 'error' : 'completed');
+  await admin.finishTurn(tracker, tracker.done ? 'completed' : controller.signal.aborted ? 'stopped' : streamError ? 'error' : 'completed');
   res.end();
 }
 
