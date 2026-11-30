@@ -1,0 +1,311 @@
+// Клиент к OpenAI-совместимому шлюзу через собственный прокси /api.
+// Прокси держит ключ на сервере, добавляет CORS и переписывает ошибки.
+
+const CONN_HEADERS = () => {
+  const headers = {};
+  // Ключ и адрес из «Профиля» уходят только в наш же прокси, никогда наружу.
+  const conn = readConnection();
+  if (conn.base) headers['X-Nexon-Base'] = conn.base;
+  if (conn.key) headers['X-Nexon-Key'] = conn.key;
+  return headers;
+};
+
+let connectionProvider = () => ({ base: '', key: '' });
+
+export function setConnectionProvider(fn) {
+  connectionProvider = fn;
+}
+
+function readConnection() {
+  try {
+    return connectionProvider() || { base: '', key: '' };
+  } catch (err) {
+    return { base: '', key: '' };
+  }
+}
+
+function headers() {
+  return { Accept: 'application/json', ...CONN_HEADERS() };
+}
+
+async function readError(response) {
+  let message = 'Ошибка ' + response.status;
+  let status = response.status;
+  try {
+    const data = await response.json();
+    const body = data && (data.error || data);
+    if (body && body.message) message = body.message;
+    if (body && body.status) status = body.status;
+  } catch (err) {
+    /* ответ без JSON */
+  }
+  return { message, status };
+}
+
+/* --------------------------------------------------------------- status -- */
+
+export async function fetchStatus() {
+  const response = await fetch('/api/status', { headers: headers(), cache: 'no-store' });
+  if (!response.ok) throw new Error('Не удалось получить состояние подключения');
+  return response.json();
+}
+
+/* --------------------------------------------------------------- models -- */
+
+export async function fetchModels() {
+  const response = await fetch('/api/models', { headers: headers(), cache: 'no-store' });
+  if (!response.ok) {
+    const err = await readError(response);
+    throw Object.assign(new Error(err.message), { status: err.status });
+  }
+  return response.json();
+}
+
+/* ----------------------------------------------------------------- chat -- */
+
+// Параметры, которые принимают все провайдеры шлюза. max_tokens не задаём:
+// у разных апстримов разные дефолты и лимиты, а обрезать длинный ответ молча
+// хуже, чем получить его целиком.
+const DEFAULTS = {
+  temperature: 0.7,
+};
+
+/**
+ * Потоковый чат. Возвращает { abort } и вызывает обработчики по мере прихода
+ * текста. onDelta(text) — приращение, onDone(result), onError(err).
+ */
+export function streamChat({ model, messages, attachments = [], signal, onDelta, onDone, onError, onOpen }) {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener('abort', abort, { once: true });
+  }
+  const removeExternalAbort = () => {
+    if (signal) signal.removeEventListener('abort', abort);
+  };
+
+  const payload = {
+    model,
+    messages: buildMessages(messages, attachments),
+    stream: true,
+    ...DEFAULTS,
+  };
+
+  let settled = false;
+  let received = '';
+  let finishReason = null;
+  let usage = null;
+  let model_ = model;
+
+  const fail = (err) => {
+    if (settled) return;
+    settled = true;
+    removeExternalAbort();
+    onError && onError(err);
+  };
+
+  const finish = () => {
+    if (settled) return;
+    settled = true;
+    removeExternalAbort();
+    onDone && onDone({ content: received, finish_reason: finishReason, usage, model: model_ });
+  };
+
+  (async () => {
+    let response;
+    try {
+      response = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...CONN_HEADERS() },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+    } catch (err) {
+      if (controller.signal.aborted) return finish();
+      return fail(networkError(err));
+    }
+
+    if (!response.ok) {
+      const err = await readError(response);
+      return fail(Object.assign(new Error(err.message), { status: err.status, retryable: true }));
+    }
+
+    onOpen && onOpen();
+
+    const type = response.headers.get('content-type') || '';
+
+    // Не-SSE ответ: шлюз проигнорировал stream и вернул целый JSON.
+    if (!type.includes('text/event-stream')) {
+      try {
+        const data = await response.json();
+        const choice = data && data.choices && data.choices[0];
+        const text = choice && choice.message && typeof choice.message.content === 'string' ? choice.message.content : '';
+        if (text) {
+          received = text;
+          onDelta && onDelta(text);
+        }
+        if (data && data.usage) usage = data.usage;
+        if (data && data.model) model_ = data.model;
+        if (choice && choice.finish_reason) finishReason = choice.finish_reason;
+        return finish();
+      } catch (err) {
+        return fail(new Error('Шлюз вернул неожиданный ответ'));
+      }
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+
+    const handleEvent = (raw) => {
+      const lines = raw.split('\n');
+      const dataLines = [];
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        if (trimmed.startsWith(':')) continue; // keep-alive ping
+        if (trimmed.startsWith('data:')) dataLines.push(trimmed.slice(5).trim());
+      }
+      if (!dataLines.length) return;
+      const payloadText = dataLines.join('\n');
+      if (payloadText === '[DONE]') {
+        finish();
+        return true;
+      }
+      let chunk;
+      try {
+        chunk = JSON.parse(payloadText);
+      } catch (err) {
+        return false;
+      }
+      if (chunk && chunk.error) {
+        fail(new Error(chunk.error.message || 'Ошибка шлюза'));
+        return true;
+      }
+      if (chunk && chunk.model) model_ = chunk.model;
+      if (chunk && chunk.usage) usage = chunk.usage;
+      const choice = chunk && chunk.choices && chunk.choices[0];
+      if (!choice) return false;
+      if (choice.finish_reason) finishReason = choice.finish_reason;
+      const delta = choice.delta || choice.message || {};
+      const piece = typeof delta.content === 'string' ? delta.content : '';
+      if (piece) {
+        received += piece;
+        onDelta && onDelta(piece);
+      }
+      return false;
+    };
+
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        buffer = buffer.replace(/\r\n/g, '\n');
+        let index = buffer.indexOf('\n\n');
+        while (index !== -1) {
+          const raw = buffer.slice(0, index);
+          buffer = buffer.slice(index + 2);
+          if (handleEvent(raw) === true) {
+            settled = true;
+            try { reader.cancel(); } catch (err) { /* уже закрыт */ }
+            return;
+          }
+          index = buffer.indexOf('\n\n');
+        }
+      }
+      buffer += decoder.decode();
+      buffer = buffer.replace(/\r\n/g, '\n');
+      if (buffer.trim() && handleEvent(buffer) !== true) {
+        /* хвост без завершающей пустой строки */
+      }
+      finish();
+    } catch (err) {
+      if (controller.signal.aborted) return finish();
+      fail(networkError(err));
+    }
+  })();
+
+  return { abort: () => controller.abort() };
+}
+
+function networkError(err) {
+  if (err && (err.name === 'AbortError' || err.name === 'TimeoutError')) {
+    return Object.assign(new Error('Генерация остановлена'), { aborted: true });
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return Object.assign(new Error('Нет подключения к сети. Проверьте интернет.'), { offline: true, retryable: true });
+  }
+  return Object.assign(new Error('Не удалось связаться со шлюзом: ' + (err && err.message ? err.message : 'сеть')), { retryable: true });
+}
+
+/* ------------------------------------------------------- message shaping -- */
+
+/**
+ * Собирает messages для API. Изображения уходят как image_url (OpenAI vision),
+ * текстовые файлы вставляются в текст сообщения блоком ```.
+ * Если вложений нет — content остаётся строкой, как ждут все провайдеры.
+ */
+export function buildMessages(messages, pendingAttachments = []) {
+  const out = [];
+  const last = messages[messages.length - 1];
+  for (const msg of messages) {
+    if (msg.role === 'system') {
+      out.push({ role: 'system', content: msg.content || '' });
+      continue;
+    }
+    if (msg.role === 'assistant') {
+      if (!msg.content || msg.error) continue;
+      out.push({ role: 'assistant', content: msg.content });
+      continue;
+    }
+    const attachments = (msg.attachments && msg.attachments.length
+      ? msg.attachments
+      : msg === last ? pendingAttachments : []) || [];
+    out.push(shapeUserMessage(msg.content, attachments));
+  }
+  return out;
+}
+
+function shapeUserMessage(text, attachments) {
+  const images = (attachments || []).filter((a) => a.kind === 'image' && a.dataUrl);
+  const files = (attachments || []).filter((a) => a.kind === 'text' && a.text);
+
+  let body = text || '';
+  for (const file of files) {
+    body += (body ? '\n\n' : '') + 'Файл «' + file.name + '»:\n```\n' + file.text + '\n```';
+  }
+  if (!images.length) return { role: 'user', content: body };
+
+  return {
+    role: 'user',
+    content: [
+      { type: 'text', text: body || 'Опиши, что на изображении.' },
+      ...images.map((img) => ({ type: 'image_url', image_url: { url: img.dataUrl } })),
+    ],
+  };
+}
+// Ограничиваем текст истории и суммарный объём данных изображений.
+export function trimHistory(messages, budget = 12000, attachmentBudget = 26 * 1024 * 1024) {
+  const history = messages.filter((m) => m.role === 'user' || (m.role === 'assistant' && !m.error && m.content));
+  let total = 0;
+  let attachmentTotal = 0;
+  const kept = [];
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    const msg = history[i];
+    const textSize = (msg.content || '').length + 64 + (msg.attachments || [])
+      .filter((att) => att.kind === 'text')
+      .reduce((sum, att) => sum + String(att.text || '').length, 0);
+    const attachmentSize = (msg.attachments || [])
+      .filter((att) => att.kind === 'image')
+      .reduce((sum, att) => sum + String(att.dataUrl || '').length, 0);
+    if (kept.length && (total + textSize > budget || attachmentTotal + attachmentSize > attachmentBudget)) break;
+    kept.unshift(msg);
+    total += textSize;
+    attachmentTotal += attachmentSize;
+  }
+  // История обязана начинаться с сообщения пользователя.
+  while (kept.length && kept[0].role !== 'user') kept.shift();
+  return kept;
+}
