@@ -300,6 +300,14 @@ export function createChatInput({
     textarea.focus();
   }
 
+  function clear() {
+    textarea.value = '';
+    currentAttachments = [];
+    paintAttachments();
+    autoGrow();
+    refreshSend();
+  }
+
   function focus() {
     if (isCoarsePointer()) return;
     textarea.focus();
@@ -319,6 +327,7 @@ export function createChatInput({
     composer,
     setBusy,
     setText,
+    clear,
     focus,
     getText: () => textarea.value,
     refreshModel: () => modelSelector.paint(),

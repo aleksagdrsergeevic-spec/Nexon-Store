@@ -19,20 +19,23 @@ export function chatScreen({ chatId, draft = '', onNewChat, onNavigateHistory, o
   const view = el('section', { class: 'view chat-view' });
   let currentTitle = chat.title;
 
+  const showChats = () => openHistoryDrawer({
+    activeId: chatId,
+    onPick: (id) => onNavigateHistory(id),
+    onNew: onNewChat,
+    onDelete: (id) => {
+      if (id === chatId) onNewChat();
+    },
+  });
+
   const header = chatHeader({
     title: currentTitle,
-    onMenu: () => openHistoryDrawer({
-      activeId: chatId,
-      onPick: (id) => onNavigateHistory(id),
-      onNew: onNewChat,
-      onDelete: (id) => {
-        if (id === chatId) onNewChat();
-      },
-    }),
-    onTitle: () => openChatActions({
+    onMenu: showChats,
+    onTitle: showChats,
+    onNew: () => openChatActions({
       chat: store.chat(chatId),
       onNew: onNewChat,
-      onHistory: () => openHistoryDrawer({ activeId: chatId, onPick: onNavigateHistory, onNew: onNewChat }),
+      onHistory: showChats,
       onRename: (name) => {
         store.renameChat(chatId, name);
         currentTitle = store.chat(chatId).title;
@@ -62,7 +65,6 @@ export function chatScreen({ chatId, draft = '', onNewChat, onNavigateHistory, o
         toast(ok ? 'Диалог скопирован' : 'Не удалось скопировать', ok ? 'info' : 'error');
       },
     }),
-    onNew: onNewChat,
   });
 
   const list = createMessageList({

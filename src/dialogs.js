@@ -115,12 +115,12 @@ export function openChatActions({ chat, onRename, onDelete, onNew, onHistory, on
       ? chat.messages.filter((m) => m.role === 'user').length + ' сообщений · ' + relativeTime(chat.updatedAt)
       : 'Ещё нет сообщений',
     items: [
-      { icon: 'squarePen', label: 'Новый чат', onSelect: onNew },
+      { icon: 'squarePen', label: 'Создать чат', onSelect: onNew },
       { icon: 'history', label: 'Все диалоги', onSelect: onHistory },
       {
         icon: 'pencil',
-        label: 'Переименовать',
-        hidden: !chat || !chat.messages.length,
+        label: 'Изменить название',
+        hidden: !chat,
         onSelect: async () => {
           const name = await promptSheet({ title: 'Название диалога', label: 'Название', value: chat.title });
           if (name === null) return;

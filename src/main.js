@@ -122,16 +122,18 @@ function sendIntoNewChat(mode, payload) {
     createdAt: Date.now(),
   };
 
+  const customTitle = (payload && payload.title || '').trim();
   if (!message.content && !message.attachments.length) {
+    if (customTitle) store.renameChat(chat.id, customTitle);
     go('/chat/' + encodeURIComponent(chat.id));
     return;
   }
 
   store.addMessage(chat.id, message);
   const source = (message.content || '').replace(/\s+/g, ' ').trim();
-  chat.title = source
+  chat.title = customTitle || (source
     ? (source.length > 48 ? source.slice(0, 48).trim() + '…' : source)
-    : (message.attachments[0] && message.attachments[0].name) || 'Новый диалог';
+    : (message.attachments[0] && message.attachments[0].name) || 'Новый диалог');
   store.save();
 
   go('/chat/' + encodeURIComponent(chat.id));

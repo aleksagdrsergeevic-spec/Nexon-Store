@@ -12,7 +12,7 @@ export function chatHeader({ title, subtitle = '', onMenu, onTitle, onNew, borde
   const titleBtn = el('button', {
     class: 'chat-header-title',
     type: 'button',
-    'aria-label': 'Действия с диалогом',
+    'aria-label': 'Переключить чат',
     onclick: onTitle,
   });
   const row = el('span', { class: 'chat-header-title-row' });
@@ -23,7 +23,7 @@ export function chatHeader({ title, subtitle = '', onMenu, onTitle, onNew, borde
   titleBtn.appendChild(row);
   if (subtitle) titleBtn.appendChild(el('span', { class: 'chat-header-sub', text: subtitle }));
 
-  const newBtn = el('button', { class: 'chat-header-btn', type: 'button', 'aria-label': 'Новый чат', onclick: onNew });
+  const newBtn = el('button', { class: 'chat-header-btn', type: 'button', 'aria-label': 'Действия с чатом', onclick: onNew });
   newBtn.innerHTML = icon('squarePen', 20);
 
   header.append(menuBtn, titleBtn, newBtn);
