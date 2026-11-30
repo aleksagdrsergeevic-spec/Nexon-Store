@@ -37,7 +37,7 @@ export function profileScreen({ status, onReloadStatus, onPickModel, onClearHist
     el('div', { class: 'profile-brand' }, [
       el('span', { class: 'logo-mark', text: 'N' }),
       el('div', {}, [
-        el('div', { class: 'profile-name', text: 'Nexon Store' }),
+        el('div', { class: 'profile-name', text: 'Noxen Store' }),
         el('div', { class: 'profile-sub', text: 'AI-чат через единый API Noxen' }),
       ]),
     ]),
@@ -95,15 +95,15 @@ export function profileScreen({ status, onReloadStatus, onPickModel, onClearHist
   connSection.appendChild(connCard);
   body.appendChild(connSection);
 
-  /* баланс Noxen: сервер возвращает только остаток единиц по ключу. */
+  /* Баланс берём из Noxen; API отдаёт остаток единиц, а не токенов. */
   const balanceSection = el('div', { class: 'section' });
   balanceSection.appendChild(el('div', { class: 'section-title', text: 'Баланс Noxen' }));
   const balanceCard = el('div', { class: 'card' });
   const balanceRow = row({
     iconName: 'coins',
-    title: 'Осталось единиц',
-    sub: 'Остаток для текущего API-ключа',
-    value: 'Баланс недоступен',
+    title: 'Доступный остаток',
+    sub: 'Фактическое значение по текущему API-ключу',
+    value: '—',
   });
   const refreshBalanceRow = row({
     iconName: 'refresh',
@@ -123,10 +123,12 @@ export function profileScreen({ status, onReloadStatus, onPickModel, onClearHist
     const value = balanceRow.querySelector('.row-value');
     const subtitle = balanceRow.querySelector('.row-sub');
     const refreshSubtitle = refreshBalanceRow.querySelector('.row-sub');
-    if (value) value.textContent = usageState.available ? formatNum(usageState.remaining) + ' ед.' : 'Баланс недоступен';
+    if (value) value.textContent = usageState.available
+      ? formatNum(usageState.remaining) + ' ед.'
+      : usageState.loading ? 'Загрузка…' : '—';
     if (subtitle) subtitle.textContent = usageState.available
-      ? 'Остаток единиц по текущему ключу Noxen'
-      : (usageState.error || (status.hasKey ? 'Сервер не вернул остаток' : 'Подключите API-ключ Noxen.'));
+      ? 'Остаток единиц Noxen (не расчёт по истории)'
+      : (usageState.error || (status.hasKey ? 'Noxen не вернул остаток' : 'Подключите API-ключ Noxen.'));
     if (refreshSubtitle) refreshSubtitle.textContent = usageState.loading
       ? 'Запрашиваем Noxen…'
       : usageState.updatedAt ? 'Обновлено ' + relativeTime(usageState.updatedAt) : 'Нажмите, чтобы запросить остаток';
@@ -169,9 +171,9 @@ export function profileScreen({ status, onReloadStatus, onPickModel, onClearHist
   const dataCard = el('div', { class: 'card' });
   dataCard.appendChild(row({
     iconName: 'coins',
-    title: 'Статистика',
-    sub: 'История этого браузера · ' + store.state.chats.length + ' диалогов · ' + store.stats().requests + ' ответов',
-    value: '≈' + formatNum(store.stats().tokens) + ' ток.',
+    title: 'Статистика истории',
+    sub: 'Этот браузер · ' + store.state.chats.length + ' диалогов · ' + store.stats().requests + ' ответов',
+    value: formatNum(store.stats().chars) + ' зн.',
   }));
   dataCard.appendChild(row({
     iconName: 'download',
@@ -186,7 +188,7 @@ export function profileScreen({ status, onReloadStatus, onPickModel, onClearHist
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = 'nexon-store-chats.json';
+      link.download = 'noxen-store-chats.json';
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -227,7 +229,7 @@ export function profileScreen({ status, onReloadStatus, onPickModel, onClearHist
     onClick: () => openSheet({
       title: 'Как это работает',
       body: el('div', { style: 'padding:4px 12px 10px;font-size:13.5px;line-height:1.6;color:var(--text-soft)' }, [
-        el('p', { text: 'Nexon Store использует только Noxen API по фиксированному адресу https://noxen.us/v1. Адрес нельзя изменить в приложении.' }),
+        el('p', { text: 'Noxen Store использует только Noxen API по фиксированному адресу https://noxen.us/v1. Адрес нельзя изменить в приложении.' }),
         el('p', { text: 'Список доступных текущему ключу моделей загружается из Noxen GET /v1/models. Запросы чата идут на POST /v1/chat/completions.' }),
         el('p', { text: 'API-ключ проверяется через GET /v1/check, затем хранится только в памяти изолированной HttpOnly-сессии сервера. После перезапуска сервера ключ нужно подключить заново. Ответы стримятся по SSE.' }),
         el('p', { text: 'История диалогов хранится только в этом браузере (localStorage) — на сервер она не уходит и между устройствами не синхронизируется.' }),

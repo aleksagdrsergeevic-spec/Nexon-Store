@@ -24,7 +24,7 @@ export function openHistoryDrawer({ activeId, onPick, onNew, onDelete }) {
   head.appendChild(el('div', { class: 'drawer-brand' }, [
     el('span', { class: 'logo-mark', text: 'N' }),
     el('div', {}, [
-      el('div', { class: 'profile-name', style: 'font-size:14px', text: 'Nexon Store' }),
+      el('div', { class: 'profile-name', style: 'font-size:14px', text: 'Noxen Store' }),
       el('div', { class: 'profile-sub', text: 'диалоги на этом устройстве' }),
     ]),
   ]));

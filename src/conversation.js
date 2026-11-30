@@ -212,7 +212,7 @@ export function startTurn(chatId) {
 function emitErrorOnce(chatId, message) {
   // Отдельного «невидимого» сообщения не создаём: ошибки конфигурации
   // показываются тостом, а ошибки модели живут в карточке ответа.
-  window.dispatchEvent(new CustomEvent('nexon:error', { detail: { chatId, message } }));
+  window.dispatchEvent(new CustomEvent('noxen:error', { detail: { chatId, message } }));
 }
 
 export function friendlyError(err) {

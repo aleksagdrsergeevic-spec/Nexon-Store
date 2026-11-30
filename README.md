@@ -1,10 +1,10 @@
-# Nexon Store
+# Noxen Store
 
 AI-чат с локальной историей, потоковой генерацией и живым каталогом моделей Noxen.
 Единственный адрес API зафиксирован приложением: `https://noxen.us/v1`.
 
 ```
-Браузер ──> Nexon Store (Node, server.js) ──> Noxen API
+Браузер ──> Noxen Store (Node, server.js) ──> Noxen API
                   │
                   ├─ /api/connection — подключение и отключение личного ключа
                   ├─ /api/models, /api/usage — каталог и фактический остаток

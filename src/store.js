@@ -1,7 +1,8 @@
 // Локальное хранилище: диалоги и настройки интерфейса.
 // Всё лежит в localStorage этого браузера; история не синхронизируется с сервером.
 
-const KEY = 'nexon.store.v1';
+const KEY = 'noxen.store.v1';
+const LEGACY_KEY = 'nexon.store.v1';
 const SCHEMA = 1;
 
 function emptyState() {
@@ -20,7 +21,9 @@ function emptyState() {
 
 function readRaw() {
   try {
-    const raw = localStorage.getItem(KEY);
+    const currentRaw = localStorage.getItem(KEY);
+    const legacyRaw = localStorage.getItem(LEGACY_KEY);
+    const raw = currentRaw || legacyRaw;
     if (!raw) return emptyState();
     const data = JSON.parse(raw);
     if (!data || typeof data !== 'object') return emptyState();
@@ -36,12 +39,18 @@ function readRaw() {
         connection: { provider: 'Noxen' },
       },
     };
-    if (legacyConnection && (legacyConnection.key || legacyConnection.base)) {
+    const removeLegacyCredentials = legacyConnection && (legacyConnection.key || legacyConnection.base);
+    if (!currentRaw || removeLegacyCredentials) {
       try {
+        if (legacyRaw) localStorage.removeItem(LEGACY_KEY);
         localStorage.setItem(KEY, JSON.stringify(state));
       } catch (err) {
-        /* старый ключ не возвращается в состояние приложения */
+        if (!currentRaw && legacyRaw && !localStorage.getItem(LEGACY_KEY)) {
+          try { localStorage.setItem(LEGACY_KEY, legacyRaw); } catch (restoreErr) { /* сохранение недоступно */ }
+        }
       }
+    } else if (legacyRaw) {
+      try { localStorage.removeItem(LEGACY_KEY); } catch (err) { /* кэш не влияет на работу */ }
     }
     return state;
   } catch (err) {
@@ -262,8 +271,6 @@ export const store = {
       chats: store.state.chats.length,
       requests,
       chars: assistantChars + userChars,
-      // локальная грубая оценка: примерно 4 символа на токен
-      tokens: Math.round((assistantChars + userChars) / 4),
       topModel: top ? top[0] : '',
       lastAt,
       models: models.size,
@@ -273,7 +280,7 @@ export const store = {
 
 export function exportAll() {
   const payload = {
-    app: 'Nexon Store',
+    app: 'Noxen Store',
     exportedAt: new Date().toISOString(),
     chats: store.state.chats,
     settings: { model: store.state.settings.model, mode: store.state.settings.mode },
@@ -283,7 +290,7 @@ export function exportAll() {
 
 export function importAll(text) {
   const data = JSON.parse(text);
-  if (!data || !Array.isArray(data.chats)) throw new Error('Файл не похож на экспорт Nexon Store');
+  if (!data || !Array.isArray(data.chats)) throw new Error('Файл не похож на экспорт Noxen Store');
   const added = [];
   for (const chat of data.chats) {
     if (!isChat(chat)) continue;

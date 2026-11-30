@@ -304,7 +304,7 @@ async function boot() {
   window.addEventListener('hashchange', render);
   render();
 
-  window.addEventListener('nexon:error', (event) => {
+  window.addEventListener('noxen:error', (event) => {
     if (event.detail && event.detail.message) toast(event.detail.message, 'error');
   });
 
@@ -323,7 +323,7 @@ async function boot() {
   });
 }
 
-window.nexonOpenHistory = () => openHistoryDrawer({
+window.noxenOpenHistory = () => openHistoryDrawer({
   activeId: store.state.activeChatId,
   onPick: openChat,
   onNew: () => newChat(),

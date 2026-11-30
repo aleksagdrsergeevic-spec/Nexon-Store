@@ -14,7 +14,7 @@ export function homeScreen({ status, onStart, onOpenIdeas, onOpenProfile }) {
   hero.appendChild(el('div', { class: 'hero-glow' }));
   hero.appendChild(el('div', { class: 'hero-brand' }, [
     el('span', { class: 'logo-mark', text: 'N' }),
-    el('span', { class: 'logo-word', text: 'NEXON' }),
+    el('span', { class: 'logo-word', text: 'NOXEN' }),
     el('span', { class: 'logo-sub', text: 'STORE' }),
   ]));
   hero.appendChild(el('h1', { class: 'hero-title', html: 'Все нейросети<br />в одном чате' }));
@@ -74,7 +74,7 @@ export function homeScreen({ status, onStart, onOpenIdeas, onOpenProfile }) {
 
   scroll.appendChild(el('p', {
     class: 'home-note',
-    text: 'Ответы приходят от моделей Noxen. Nexon Store не подменяет их и не придумывает ответы.',
+    text: 'Ответы приходят от моделей Noxen. Noxen Store не подменяет их и не придумывает ответы.',
   }));
 
   function updateModelTile() {

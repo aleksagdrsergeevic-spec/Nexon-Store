@@ -1,7 +1,7 @@
 'use strict';
 
 /*
- * Nexon Store — веб-интерфейс и серверный прокси к фиксированному Noxen API.
+ * Noxen Store — веб-интерфейс и серверный прокси к фиксированному Noxen API.
  * API-ключ передаётся только при подключении и хранится в памяти изолированной
  * серверной сессии; адрес шлюза намеренно не настраивается.
  */
@@ -579,16 +579,16 @@ const server = http.createServer(async (req, res) => {
     }
     return await serveStatic(pathname, res);
   } catch (err) {
-    console.error('[nexon] ' + errorMessage(err));
+    console.error('[noxen] ' + errorMessage(err));
     if (!res.headersSent) json(res, 500, { error: { message: errorMessage(err) } });
     else res.end();
   }
 });
 
 server.listen(PORT, HOST, () => {
-  console.log('[nexon] слушает http://' + HOST + ':' + PORT);
-  console.log('[nexon] API-провайдер: Noxen (' + NOXEN_BASE + ')');
-  console.log('[nexon] API-ключи хранятся только в изолированных серверных сессиях.');
+  console.log('[noxen] слушает http://' + HOST + ':' + PORT);
+  console.log('[noxen] API-провайдер: Noxen (' + NOXEN_BASE + ')');
+  console.log('[noxen] API-ключи хранятся только в изолированных серверных сессиях.');
 });
 
 for (const signal of ['SIGTERM', 'SIGINT']) {

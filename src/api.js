@@ -19,7 +19,7 @@ async function requestJson(url, options = {}) {
   try {
     response = await fetch(url, { cache: 'no-store', ...options });
   } catch (err) {
-    throw Object.assign(new Error('Не удалось связаться с сервером Nexon Store. Проверьте интернет и повторите.'), { retryable: true });
+    throw Object.assign(new Error('Не удалось связаться с сервером Noxen Store. Проверьте интернет и повторите.'), { retryable: true });
   }
   if (!response.ok) {
     const err = await readError(response);
@@ -28,7 +28,7 @@ async function requestJson(url, options = {}) {
   try {
     return await response.json();
   } catch (err) {
-    throw new Error('Сервер Nexon Store вернул некорректный ответ.');
+    throw new Error('Сервер Noxen Store вернул некорректный ответ.');
   }
 }
 

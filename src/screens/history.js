@@ -33,7 +33,7 @@ export function historyScreen({ onOpenChat, onOpenProfile }) {
   grid.append(
     stat('Диалогов', formatNum(stats.chats), 'на этом устройстве'),
     stat('Ответов', formatNum(stats.requests), stats.lastAt ? relativeTime(stats.lastAt) : 'пока нет'),
-    stat('Токенов', '≈' + formatNum(stats.tokens), 'оценка по символам'),
+    stat('Символов', formatNum(stats.chars), 'в локальной истории'),
     stat('Моделей', formatNum(modelState.list.length || stats.models), stats.topModel ? 'чаще: ' + stats.topModel : 'подключено'),
   );
   body.appendChild(grid);
@@ -135,7 +135,7 @@ export function historyScreen({ onOpenChat, onOpenProfile }) {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = 'nexon-store-chats-' + new Date().toISOString().slice(0, 10) + '.json';
+    link.download = 'noxen-store-chats-' + new Date().toISOString().slice(0, 10) + '.json';
     document.body.appendChild(link);
     link.click();
     link.remove();
