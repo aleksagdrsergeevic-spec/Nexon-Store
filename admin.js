@@ -29,10 +29,10 @@ function showLogin(message = '') {
   $('loginMessage').textContent = message;
 }
 
-function showDashboard() {
+function showDashboard(previewAccess = false) {
   $('loginView').classList.add('hidden');
   $('dashboard').classList.remove('hidden');
-  $('logoutButton').classList.remove('hidden');
+  $('logoutButton').classList.toggle('hidden', previewAccess);
   $('refreshButton').classList.remove('hidden');
 }
 
@@ -134,8 +134,8 @@ async function loadDashboard() {
   await loadHistory();
 }
 
-async function enterDashboard() {
-  showDashboard();
+async function enterDashboard(previewAccess = false) {
+  showDashboard(previewAccess);
   try {
     await loadDashboard();
   } catch (error) {
@@ -190,8 +190,9 @@ $('logoutButton').addEventListener('click', async () => {
   try {
     const data = await api('/api/admin/session');
     $('setupNotice').classList.toggle('hidden', data.configured);
-    $('loginForm').classList.toggle('hidden', !data.configured);
-    if (data.authenticated) await enterDashboard();
+    $('previewNotice').classList.toggle('hidden', !data.previewAccess);
+    $('loginForm').classList.toggle('hidden', !data.configured || data.previewAccess);
+    if (data.authenticated) await enterDashboard(data.previewAccess);
   } catch (error) {
     showLogin(error.message);
   }

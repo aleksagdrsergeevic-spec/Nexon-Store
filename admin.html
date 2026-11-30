@@ -23,6 +23,7 @@
     <h1>Вход в админ-панель</h1>
     <p class="muted">Введите ADMIN_PASSWORD, заданный в конфигурации сервера на VPS.</p>
     <div class="notice hidden" id="setupNotice">Админ-панель отключена. Задайте ADMIN_PASSWORD на сервере и перезапустите приложение.</div>
+    <div class="notice hidden" id="previewNotice">Тестовый режим: пароль отключён только на preview-ссылке. Любой, у кого есть эта ссылка, может просматривать данные админ-панели.</div>
     <form id="loginForm">
       <label for="password">Пароль администратора</label>
       <input id="password" name="password" type="password" autocomplete="current-password" required>
