@@ -1,5 +1,5 @@
 // Клиент Noxen через same-origin прокси. API-ключ передаётся только при
-// подключении, затем хранится в HttpOnly-сессии сервера.
+// подключении и хранится зашифрованно на сервере для восстановления по cookie.
 
 async function readError(response) {
   let message = 'Ошибка ' + response.status;

@@ -160,7 +160,7 @@ export function openConnectionSheet({ status, onSaved }) {
     el('div', { class: 'sheet-field' }, [
       el('label', { class: 'field-label', text: 'API-ключ Noxen' }),
       keyInput,
-      el('div', { class: 'field-hint', text: 'Введите личный ключ Noxen формата nx-…. Он проверяется через Noxen и не сохраняется в браузере; приложение хранит его в отдельной HttpOnly-сессии сервера.' }),
+      el('div', { class: 'field-hint', text: 'Введите личный ключ Noxen формата nx-…. Он проверяется через Noxen и сохраняется на сервере в зашифрованном виде для этого браузера. В localStorage ключ не записывается; при отключении его серверная копия удаляется.' }),
     ]),
     result,
     controls,

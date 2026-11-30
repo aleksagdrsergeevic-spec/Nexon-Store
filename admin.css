@@ -81,3 +81,32 @@ td { color: #e6e4ed; }
   .history-topline { flex-direction: column; gap: 3px; }
   th, td { padding: 9px 8px; }
 }
+
+.key-search-form { max-width: 680px; }
+.key-search-controls { display: flex; align-items: center; gap: 10px; }
+.key-search-controls input { min-width: 0; flex: 1; }
+.key-search-form .message { margin-bottom: 0; }
+.key-search-results { margin-top: 18px; }
+.key-detail-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.key-detail { min-width: 0; padding: 12px; border: 1px solid #292832; border-radius: 11px; background: #0d0d13; }
+.key-detail-label { display: block; color: var(--muted); font-size: 11px; }
+.key-detail strong { display: block; margin-top: 4px; overflow-wrap: anywhere; font-size: 13px; }
+.chat-review-grid { display: grid; grid-template-columns: minmax(220px, .72fr) minmax(0, 1.28fr); gap: 12px; margin-top: 16px; }
+.chat-list-panel, .chat-transcript-panel { min-width: 0; padding: 14px; border: 1px solid var(--line); border-radius: 13px; background: #0d0d13; }
+.chat-list-panel h3, .chat-transcript-panel h3 { margin: 0 0 10px; font-size: 15px; }
+.chat-result-list, .chat-turn-list { display: grid; gap: 8px; }
+.chat-choice { width: 100%; padding: 11px; border: 1px solid #2b2934; border-radius: 10px; background: #111118; color: var(--text); text-align: left; cursor: pointer; }
+.chat-choice:hover, .chat-choice.selected { border-color: #a992db; background: #191621; }
+.chat-choice-title, .chat-choice-meta { display: block; overflow-wrap: anywhere; }
+.chat-choice-title { font-size: 12px; font-weight: 650; }
+.chat-choice-meta { margin-top: 5px; color: var(--muted); font-size: 10px; }
+.chat-transcript-panel > .muted { margin-bottom: 12px; }
+.chat-turn { display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid #25242d; }
+.chat-turn-heading { color: var(--muted); font-size: 11px; }
+.chat-turn .message-block pre { max-height: none; }
+@media (max-width: 760px) {
+  .key-search-controls { align-items: stretch; flex-direction: column; }
+  .key-search-controls .button { width: 100%; }
+  .key-detail-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .chat-review-grid { grid-template-columns: minmax(0, 1fr); }
+}

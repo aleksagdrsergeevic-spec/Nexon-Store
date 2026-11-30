@@ -2,8 +2,9 @@
 
 /*
  * Noxen Store — веб-интерфейс и серверный прокси к фиксированному Noxen API.
- * API-ключ передаётся только при подключении и хранится в памяти изолированной
- * серверной сессии; адрес шлюза намеренно не настраивается.
+ * API-ключ передаётся только при подключении, хранится в серверной сессии и
+ * зашифрованно сохраняется для восстановления на том же браузере; адрес шлюза
+ * намеренно не настраивается.
  */
 
 const http = require('node:http');
@@ -24,8 +25,15 @@ const MAX_BODY = 32 * 1024 * 1024;
 const NOXEN_BASE = 'https://noxen.us/v1';
 const SESSION_COOKIE = 'noxen_sid';
 const SESSION_TTL = 30 * 24 * 60 * 60 * 1000;
+const SESSION_RENEW_WINDOW = 24 * 60 * 60 * 1000;
+const USER_KEY_STORE_FILE = path.join(DATA_DIR, 'noxen-user-keys.json');
+const USER_KEY_SECRET_FILE = path.join(DATA_DIR, 'noxen-session-encryption.key');
 const sessions = new Map();
+let userKeyEncryptionSecret = null;
+let persistedUserKeys = {};
+let userKeyWriteQueue = Promise.resolve();
 admin.initialize(DATA_DIR);
+initializeUserKeyStore();
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -78,25 +86,149 @@ function setSessionCookie(req, res, id, clear = false) {
   res.setHeader('Set-Cookie', parts.join('; '));
 }
 
+function initializeUserKeyStore() {
+  fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+  let loadedSessions = {};
+  try {
+    const loaded = JSON.parse(fs.readFileSync(USER_KEY_STORE_FILE, 'utf8'));
+    if (!loaded || loaded.version !== 1 || !loaded.sessions || typeof loaded.sessions !== 'object' || Array.isArray(loaded.sessions)) {
+      throw new Error('Неверный формат хранилища пользовательских ключей');
+    }
+    loadedSessions = loaded.sessions;
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw new Error('Не удалось загрузить сохранённые ключи: ' + err.message);
+  }
+
+  const now = Date.now();
+  persistedUserKeys = Object.fromEntries(Object.entries(loadedSessions)
+    .filter(([, entry]) => entry && Number.isFinite(entry.expiresAt) && entry.expiresAt > now));
+
+  try {
+    userKeyEncryptionSecret = fs.readFileSync(USER_KEY_SECRET_FILE);
+    if (userKeyEncryptionSecret.length !== 32) throw new Error('Неверная длина ключа шифрования пользовательских API-ключей');
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+    if (Object.keys(persistedUserKeys).length) {
+      throw new Error('Не найден ключ шифрования пользовательских API-ключей; сохранённые ключи не будут удалены.');
+    }
+    userKeyEncryptionSecret = crypto.randomBytes(32);
+    try {
+      fs.writeFileSync(USER_KEY_SECRET_FILE, userKeyEncryptionSecret, { mode: 0o600, flag: 'wx' });
+    } catch (writeError) {
+      if (writeError.code !== 'EEXIST') throw writeError;
+      userKeyEncryptionSecret = fs.readFileSync(USER_KEY_SECRET_FILE);
+      if (userKeyEncryptionSecret.length !== 32) throw new Error('Неверная длина ключа шифрования пользовательских API-ключей');
+    }
+  }
+  try { fs.chmodSync(USER_KEY_SECRET_FILE, 0o600); } catch (err) { /* права файла управляются хостом */ }
+
+  if (Object.keys(persistedUserKeys).length !== Object.keys(loadedSessions).length) {
+    persistUserKeys().catch((err) => console.error('[noxen] Не удалось очистить истёкшие ключи: ' + err.message));
+  }
+}
+
+function encryptUserSession(id, session) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', userKeyEncryptionSecret, iv);
+  cipher.setAAD(Buffer.from(id));
+  const plaintext = JSON.stringify({ key: session.key, modelIds: [...session.modelIds] });
+  const ciphertext = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  return {
+    expiresAt: session.expiresAt,
+    iv: iv.toString('base64'),
+    authTag: cipher.getAuthTag().toString('base64'),
+    ciphertext: ciphertext.toString('base64'),
+  };
+}
+
+function decryptUserSession(id, record) {
+  if (!record || typeof record.iv !== 'string' || typeof record.authTag !== 'string' || typeof record.ciphertext !== 'string') return null;
+  try {
+    const decipher = crypto.createDecipheriv('aes-256-gcm', userKeyEncryptionSecret, Buffer.from(record.iv, 'base64'));
+    decipher.setAAD(Buffer.from(id));
+    decipher.setAuthTag(Buffer.from(record.authTag, 'base64'));
+    const plaintext = Buffer.concat([
+      decipher.update(Buffer.from(record.ciphertext, 'base64')),
+      decipher.final(),
+    ]).toString('utf8');
+    const decoded = JSON.parse(plaintext);
+    if (!decoded || typeof decoded.key !== 'string' || !/^nx-[A-Za-z0-9_-]+$/.test(decoded.key) || !Array.isArray(decoded.modelIds)) return null;
+    return { key: decoded.key, modelIds: decoded.modelIds.filter((model) => typeof model === 'string') };
+  } catch (err) {
+    return null;
+  }
+}
+
+function persistUserKeys() {
+  const snapshot = JSON.stringify({ version: 1, sessions: persistedUserKeys });
+  const task = userKeyWriteQueue.then(async () => {
+    const temporary = USER_KEY_STORE_FILE + '.' + process.pid + '.' + crypto.randomBytes(6).toString('hex') + '.tmp';
+    await fsp.writeFile(temporary, snapshot, { encoding: 'utf8', mode: 0o600 });
+    await fsp.rename(temporary, USER_KEY_STORE_FILE);
+  });
+  userKeyWriteQueue = task.catch((err) => {
+    console.error('[noxen] Не удалось сохранить зашифрованные ключи пользователей: ' + err.message);
+  });
+  return task;
+}
+
 function sessionFor(req, res) {
   const id = sessionIdFrom(req);
   if (!/^[a-f0-9]{64}$/.test(id)) return null;
-  const session = sessions.get(id);
-  if (!session) return null;
-  if (session.expiresAt <= Date.now()) {
+  const now = Date.now();
+  let session = sessions.get(id);
+  if (!session) {
+    const saved = persistedUserKeys[id];
+    if (!saved) return null;
+    if (saved.expiresAt <= now) {
+      delete persistedUserKeys[id];
+      persistUserKeys().catch(() => {});
+      return null;
+    }
+    const restored = decryptUserSession(id, saved);
+    if (!restored) {
+      delete persistedUserKeys[id];
+      persistUserKeys().catch(() => {});
+      return null;
+    }
+    session = {
+      key: restored.key,
+      keyId: admin.keyId(restored.key),
+      modelIds: new Set(restored.modelIds),
+      expiresAt: saved.expiresAt,
+    };
+    sessions.set(id, session);
+  }
+  if (session.expiresAt <= now) {
     sessions.delete(id);
+    delete persistedUserKeys[id];
+    persistUserKeys().catch(() => {});
     return null;
   }
-  session.expiresAt = Date.now() + SESSION_TTL;
+
+  session.expiresAt = now + SESSION_TTL;
+  const saved = persistedUserKeys[id];
+  if (!saved || saved.expiresAt - now <= SESSION_RENEW_WINDOW) {
+    persistedUserKeys[id] = encryptUserSession(id, session);
+    persistUserKeys().catch(() => {});
+  }
   if (res) setSessionCookie(req, res, id);
   return session;
 }
 
 function pruneSessions() {
   const now = Date.now();
+  let removedSavedKey = false;
   for (const [id, session] of sessions) {
-    if (session.expiresAt <= now) sessions.delete(id);
+    if (session.expiresAt <= now) {
+      sessions.delete(id);
+      if (persistedUserKeys[id]) {
+        delete persistedUserKeys[id];
+        removedSavedKey = true;
+      }
+    }
   }
+  if (removedSavedKey) persistUserKeys().catch(() => {});
   while (sessions.size >= 5000) sessions.delete(sessions.keys().next().value);
 }
 
@@ -295,7 +427,11 @@ function shapeModels(data) {
 async function handleConnection(req, res) {
   const previousId = sessionIdFrom(req);
   if (req.method === 'DELETE') {
-    if (/^[a-f0-9]{64}$/.test(previousId)) sessions.delete(previousId);
+    if (/^[a-f0-9]{64}$/.test(previousId)) {
+      sessions.delete(previousId);
+      delete persistedUserKeys[previousId];
+      await persistUserKeys();
+    }
     setSessionCookie(req, res, '', true);
     return json(res, 200, { ok: true, connected: false });
   }
@@ -312,9 +448,13 @@ async function handleConnection(req, res) {
     return json(res, 400, { error: { message: 'Введите полный API-ключ Noxen формата nx-…' } });
   }
 
-  // Смена ключа начинается с инвалидирования прежней сессии, чтобы после
-  // неудачной проверки старые модели и баланс не остались активными.
-  if (/^[a-f0-9]{64}$/.test(previousId)) sessions.delete(previousId);
+  // Смена ключа начинается с удаления прежней сессии и её зашифрованной копии,
+  // чтобы после неудачной проверки старые модели и баланс не остались активными.
+  if (/^[a-f0-9]{64}$/.test(previousId)) {
+    sessions.delete(previousId);
+    delete persistedUserKeys[previousId];
+    await persistUserKeys();
+  }
   setSessionCookie(req, res, '', true);
 
   try {
@@ -337,13 +477,16 @@ async function handleConnection(req, res) {
 
     pruneSessions();
     const keyRecordId = await admin.recordKey(key, wallet.remaining);
-    const id = crypto.randomBytes(32).toString('hex');
-    sessions.set(id, {
+    const id = /^[a-f0-9]{64}$/.test(previousId) ? previousId : crypto.randomBytes(32).toString('hex');
+    const session = {
       key,
       keyId: keyRecordId,
       modelIds: new Set(models.map((model) => model.id)),
       expiresAt: Date.now() + SESSION_TTL,
-    });
+    };
+    persistedUserKeys[id] = encryptUserSession(id, session);
+    await persistUserKeys();
+    sessions.set(id, session);
     setSessionCookie(req, res, id);
     return json(res, 200, { ok: true, provider: 'Noxen', modelCount: models.length });
   } catch (err) {
@@ -626,7 +769,7 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, HOST, () => {
   console.log('[noxen] слушает http://' + HOST + ':' + PORT);
   console.log('[noxen] API-провайдер: Noxen (' + NOXEN_BASE + ')');
-  console.log('[noxen] API-ключи хранятся только в изолированных серверных сессиях.');
+  console.log('[noxen] API-ключи пользователей хранятся в зашифрованном виде в постоянном каталоге данных.');
 });
 
 for (const signal of ['SIGTERM', 'SIGINT']) {

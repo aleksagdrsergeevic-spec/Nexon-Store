@@ -4,6 +4,7 @@ const $ = (id) => document.getElementById(id);
 const PAGE_SIZE = 40;
 let pageOffset = 0;
 let totalHistory = 0;
+let currentLookupId = '';
 
 function formatNumber(value) {
   return value === null || value === undefined ? '—' : Number(value).toLocaleString('ru-RU');
@@ -122,6 +123,76 @@ function renderHistory(items, total, offset) {
   }
 }
 
+function renderKeySearch(data) {
+  currentLookupId = data.lookupId;
+  const key = data.key;
+  const chats = data.chats || [];
+  const details = $('keyDetails');
+  details.replaceChildren();
+  const cards = [
+    ['Ключ', key.maskedKey],
+    ['Отпечаток', key.fingerprint],
+    ['Состояние', key.active ? 'Активен сейчас' : 'Не в активной сессии'],
+    ['Остаток Noxen', key.remainingUnits === null ? '—' : formatNumber(key.remainingUnits) + ' ед.'],
+    ['Запросы', formatNumber(key.requests)],
+    ['Чаты', formatNumber(chats.length)],
+    ['Токены по usage', key.confirmedTokens === null ? '—' : formatNumber(key.confirmedTokens)],
+    ['Первое подключение', formatDate(key.firstSeenAt)],
+    ['Последняя активность', formatDate(key.lastSeenAt)],
+  ];
+  for (const [label, value] of cards) {
+    const card = node('div', 'key-detail');
+    card.append(node('span', 'key-detail-label', label), node('strong', '', value));
+    details.appendChild(card);
+  }
+
+  const list = $('keyChatList');
+  list.replaceChildren();
+  $('emptyKeyChats').classList.toggle('hidden', chats.length > 0);
+  $('chatTranscript').classList.add('hidden');
+  for (const chat of chats) {
+    const button = node('button', 'chat-choice');
+    button.type = 'button';
+    button.append(
+      node('span', 'chat-choice-title', chat.title || 'Чат ' + chat.chatId),
+      node('span', 'chat-choice-meta', formatNumber(chat.requests) + ' запросов · ' + (chat.confirmedTokens === null ? 'токены не сообщены' : formatNumber(chat.confirmedTokens) + ' токенов') + ' · ' + formatDate(chat.lastActivityAt)),
+    );
+    button.addEventListener('click', () => loadChatHistory(chat.chatId, button));
+    list.appendChild(button);
+  }
+  $('keySearchResults').classList.remove('hidden');
+}
+
+async function loadChatHistory(chatId, selectedButton) {
+  $('chatTranscript').classList.remove('hidden');
+  $('chatTranscriptTitle').textContent = 'Загрузка истории…';
+  $('chatTranscriptMeta').textContent = '';
+  $('chatTurnList').replaceChildren();
+  document.querySelectorAll('.chat-choice').forEach((button) => button.classList.toggle('selected', button === selectedButton));
+  try {
+    const data = await api('/api/admin/chat-history', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lookupId: currentLookupId, chatId }),
+    });
+    $('chatTranscriptTitle').textContent = 'История чата ' + data.chatId;
+    $('chatTranscriptMeta').textContent = data.turns.length + ' ходов диалога';
+    for (const turn of data.turns) {
+      const entry = node('article', 'chat-turn');
+      entry.append(node('div', 'chat-turn-heading', formatDate(turn.createdAt) + ' · ' + turn.model + ' · ' + turn.status));
+      const userBlock = node('section', 'message-block');
+      userBlock.append(node('strong', '', 'Запрос'), node('pre', '', turn.userMessage || '[пустое сообщение]'));
+      const answerBlock = node('section', 'message-block');
+      answerBlock.append(node('strong', '', 'Ответ · ' + usageLabel(turn.usage)), node('pre', '', turn.assistantMessage || (turn.status === 'running' ? 'Генерация ещё идёт' : 'Ответ не сохранён')));
+      entry.append(userBlock, answerBlock);
+      $('chatTurnList').appendChild(entry);
+    }
+  } catch (error) {
+    $('chatTranscriptTitle').textContent = 'Не удалось загрузить историю';
+    $('chatTranscriptMeta').textContent = error.message;
+  }
+}
+
 async function loadHistory() {
   const data = await api('/api/admin/history?limit=' + PAGE_SIZE + '&offset=' + pageOffset);
   renderHistory(data.items || [], data.total || 0, data.offset || 0);
@@ -160,6 +231,29 @@ $('loginForm').addEventListener('submit', async (event) => {
     await enterDashboard();
   } catch (error) {
     showLogin(error.message);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$('keySearchForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const button = $('keySearchButton');
+  button.disabled = true;
+  $('keySearchMessage').textContent = 'Поиск…';
+  $('keySearchResults').classList.add('hidden');
+  currentLookupId = '';
+  try {
+    const data = await api('/api/admin/key-search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ apiKey: $('keySearchInput').value }),
+    });
+    renderKeySearch(data);
+    $('keySearchInput').value = '';
+    $('keySearchMessage').textContent = 'Ключ найден. Полный ключ не сохраняется.';
+  } catch (error) {
+    $('keySearchMessage').textContent = error.message;
   } finally {
     button.disabled = false;
   }

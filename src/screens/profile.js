@@ -64,7 +64,7 @@ export function profileScreen({ status, onReloadStatus, onPickModel, onClearHist
   connCard.appendChild(row({
     iconName: 'key',
     title: 'API-ключ Noxen',
-    sub: status.hasKey ? 'Ключ подтверждён; хранится в HttpOnly-сессии сервера' : 'Подключите личный ключ nx-…',
+    sub: status.hasKey ? 'Подключён; зашифрованно сохранён для этого браузера' : 'Подключите личный ключ nx-…',
     value: modelState.list.length ? modelState.list.length + ' мод.' : '',
     onClick: () => openConnectionSheet({
       status,
@@ -231,7 +231,7 @@ export function profileScreen({ status, onReloadStatus, onPickModel, onClearHist
       body: el('div', { style: 'padding:4px 12px 10px;font-size:13.5px;line-height:1.6;color:var(--text-soft)' }, [
         el('p', { text: 'Noxen Store использует только Noxen API по фиксированному адресу https://noxen.us/v1. Адрес нельзя изменить в приложении.' }),
         el('p', { text: 'Список доступных текущему ключу моделей загружается из Noxen GET /v1/models. Запросы чата идут на POST /v1/chat/completions.' }),
-        el('p', { text: 'API-ключ проверяется через GET /v1/check, затем хранится только в памяти изолированной HttpOnly-сессии сервера. После перезапуска сервера ключ нужно подключить заново. Ответы стримятся по SSE.' }),
+        el('p', { text: 'API-ключ проверяется через GET /v1/check, затем сохраняется на сервере в зашифрованном виде и привязывается к HttpOnly-cookie этого браузера. Подключение восстанавливается после перезапуска сервера, пока браузер хранит cookie и постоянный том данных сохранён. При отключении ключ удаляется с сервера.' }),
         el('p', { text: 'Полная история приложения хранится в localStorage этого браузера. Для админ-панели сервер дополнительно сохраняет текст отправленных сообщений и ответов на своём диске; изображения в журнал не копируются.' }),
         el('p', { text: 'Вложения: изображения уходят как image_url в формате OpenAI vision, текстовые файлы вставляются в текст сообщения. Другие форматы отклоняются, модель их не получает.' }),
       ]),

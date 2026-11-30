@@ -362,6 +362,65 @@ function publicHistoryRecord(record) {
   };
 }
 
+function summarizeKey(keyIdValue, activeKeyIds) {
+  const key = database.keys[keyIdValue];
+  if (!key) return null;
+
+  let requests = 0;
+  let tokenizedRequests = 0;
+  let totalTokens = 0;
+  for (const request of database.requests) {
+    if (request.keyId !== keyIdValue) continue;
+    requests += 1;
+    if (request.usage && request.usage.totalTokens !== null) {
+      tokenizedRequests += 1;
+      totalTokens += request.usage.totalTokens;
+    }
+  }
+
+  return {
+    fingerprint: key.id.slice(0, 12),
+    maskedKey: key.maskedKey,
+    firstSeenAt: key.firstSeenAt,
+    lastSeenAt: key.lastSeenAt,
+    remainingUnits: key.remainingUnits,
+    remainingAt: key.remainingAt,
+    active: new Set(activeKeyIds || []).has(key.id),
+    requests,
+    confirmedTokens: tokenizedRequests ? totalTokens : null,
+    tokenizedRequests,
+  };
+}
+
+function summarizeChats(keyIdValue) {
+  const chats = new Map();
+  for (const request of database.requests) {
+    if (request.keyId !== keyIdValue) continue;
+    let chat = chats.get(request.chatId);
+    if (!chat) {
+      chat = {
+        chatId: request.chatId,
+        title: '',
+        requests: 0,
+        lastActivityAt: 0,
+        confirmedTokens: 0,
+        tokenizedRequests: 0,
+      };
+      chats.set(request.chatId, chat);
+    }
+    chat.requests += 1;
+    chat.lastActivityAt = Math.max(chat.lastActivityAt, request.completedAt || request.createdAt);
+    if (!chat.title && request.userMessage) chat.title = request.userMessage.slice(0, 120);
+    if (request.usage && request.usage.totalTokens !== null) {
+      chat.confirmedTokens += request.usage.totalTokens;
+      chat.tokenizedRequests += 1;
+    }
+  }
+  return Array.from(chats.values())
+    .map((chat) => ({ ...chat, confirmedTokens: chat.tokenizedRequests ? chat.confirmedTokens : null }))
+    .sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+}
+
 async function handle(req, res, pathname, activeKeyIds = []) {
   if (pathname === '/api/admin/session') {
     if (req.method !== 'GET') return sendJson(res, 405, { error: { message: 'Нужен GET' } });
@@ -398,13 +457,45 @@ async function handle(req, res, pathname, activeKeyIds = []) {
     return sendJson(res, 200, { authenticated: false });
   }
 
-  if (pathname !== '/api/admin/dashboard' && pathname !== '/api/admin/history') {
+  const getRoutes = ['/api/admin/dashboard', '/api/admin/history'];
+  const postRoutes = ['/api/admin/key-search', '/api/admin/chat-history'];
+  if (!getRoutes.includes(pathname) && !postRoutes.includes(pathname)) {
     return sendJson(res, 404, { error: { message: 'Неизвестный маршрут админ-панели' } });
   }
-  if (req.method !== 'GET') return sendJson(res, 405, { error: { message: 'Нужен GET' } });
+  const expectedMethod = postRoutes.includes(pathname) ? 'POST' : 'GET';
+  if (req.method !== expectedMethod) return sendJson(res, 405, { error: { message: 'Неподдерживаемый метод' } });
+  if (expectedMethod === 'POST' && !sameOrigin(req)) return sendJson(res, 403, { error: { message: 'Недопустимый источник запроса' } });
   const previewAccess = previewAdminAccess(req);
   if (!isAdminConfigured() && !previewAccess) return sendJson(res, 503, { error: { message: 'Админ-панель требует ADMIN_PASSWORD длиной не менее 16 символов на сервере VPS.' } });
   if (!previewAccess && !adminSession(req)) return sendJson(res, 401, { error: { message: 'Войдите в админ-панель.' } });
+
+  if (pathname === '/api/admin/key-search') {
+    let body;
+    try { body = await readBody(req); } catch (err) { return sendJson(res, 400, { error: { message: 'Некорректный запрос' } }); }
+    const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+    if (apiKey.length < 8 || apiKey.length > 2048) return sendJson(res, 400, { error: { message: 'Введите полный API-ключ.' } });
+    const id = keyId(apiKey);
+    const key = summarizeKey(id, activeKeyIds);
+    if (!key) return sendJson(res, 404, { error: { message: 'Ключ не найден среди подключавшихся к этому сайту.' } });
+    return sendJson(res, 200, { lookupId: id, key, chats: summarizeChats(id) });
+  }
+
+  if (pathname === '/api/admin/chat-history') {
+    let body;
+    try { body = await readBody(req); } catch (err) { return sendJson(res, 400, { error: { message: 'Некорректный запрос' } }); }
+    const lookupId = typeof body.lookupId === 'string' ? body.lookupId : '';
+    const chatId = typeof body.chatId === 'string' ? body.chatId : '';
+    if (!/^[a-f0-9]{64}$/.test(lookupId) || !database.keys[lookupId]) {
+      return sendJson(res, 404, { error: { message: 'Ключ поиска не найден. Повторите поиск по ключу.' } });
+    }
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(chatId)) return sendJson(res, 400, { error: { message: 'Некорректный ID чата.' } });
+    const turns = database.requests
+      .filter((request) => request.keyId === lookupId && request.chatId === chatId)
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .map(publicHistoryRecord);
+    if (!turns.length) return sendJson(res, 404, { error: { message: 'История чата не найдена.' } });
+    return sendJson(res, 200, { chatId, turns });
+  }
 
   if (pathname === '/api/admin/dashboard') return sendJson(res, 200, aggregates(activeKeyIds));
 
