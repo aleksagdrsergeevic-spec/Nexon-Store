@@ -18,6 +18,12 @@ let dataDir = '';
 let dataFile = '';
 let database = null;
 let writeQueue = Promise.resolve();
+let packageEncryptionSecret = null;
+let packageTokenCreation = null;
+const packageCache = new Map();
+let packageRetryAfter = 0;
+
+const PACKAGES_API = 'https://noxen.us/stats/v1/packages';
 
 function isAdminConfigured() {
   return Array.from(adminPassword).length >= 16;
@@ -33,11 +39,17 @@ function previewAdminAccess(req) {
   }
 }
 
-function emptyDatabase() {
-  return { version: 1, keys: {}, requests: [], disabledKeys: {} };
+function emptyNoxenPackages() {
+  return { tokenRecord: null, activated: false, accessDisabled: false };
 }
 
-function initialize(directory) {
+function emptyDatabase() {
+  return { version: 1, keys: {}, requests: [], disabledKeys: {}, noxenPackages: emptyNoxenPackages() };
+}
+
+function initialize(directory, encryptionSecret) {
+  packageEncryptionSecret = Buffer.from(encryptionSecret || []);
+  if (packageEncryptionSecret.length !== 32) throw new Error('Не найден ключ шифрования интеграции Noxen.');
   dataDir = path.resolve(directory);
   dataFile = path.join(dataDir, 'admin-data.json');
   fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
@@ -49,10 +61,20 @@ function initialize(directory) {
     if (!loaded || loaded.version !== 1 || !loaded.keys || typeof loaded.keys !== 'object' || Array.isArray(loaded.keys)
       || !Array.isArray(loaded.requests)
       || (loaded.disabledKeys !== undefined && (!loaded.disabledKeys || typeof loaded.disabledKeys !== 'object' || Array.isArray(loaded.disabledKeys)))
-      || (loaded.adminSessions !== undefined && (!loaded.adminSessions || typeof loaded.adminSessions !== 'object' || Array.isArray(loaded.adminSessions)))) {
+      || (loaded.adminSessions !== undefined && (!loaded.adminSessions || typeof loaded.adminSessions !== 'object' || Array.isArray(loaded.adminSessions)))
+      || (loaded.noxenPackages !== undefined && (!loaded.noxenPackages || typeof loaded.noxenPackages !== 'object' || Array.isArray(loaded.noxenPackages)))) {
       throw new Error('Неверный формат файла данных админ-панели');
     }
     loaded.disabledKeys = loaded.disabledKeys || {};
+    loaded.noxenPackages = loaded.noxenPackages || emptyNoxenPackages();
+    if (loaded.noxenPackages.tokenRecord !== null && loaded.noxenPackages.tokenRecord !== undefined) {
+      const record = loaded.noxenPackages.tokenRecord;
+      if (!record || typeof record.iv !== 'string' || typeof record.authTag !== 'string' || typeof record.ciphertext !== 'string') {
+        throw new Error('Неверный формат зашифрованного токена Пакетов Noxen');
+      }
+    }
+    loaded.noxenPackages.activated = loaded.noxenPackages.activated === true;
+    loaded.noxenPackages.accessDisabled = loaded.noxenPackages.accessDisabled === true;
     database = loaded;
     const now = Date.now();
     for (const [id, session] of Object.entries(loaded.adminSessions || {})) {
@@ -79,6 +101,159 @@ function persist() {
     console.error('[noxen] Не удалось сохранить данные админ-панели: ' + err.message);
   });
   return task.then(() => true, () => false);
+}
+
+function encryptPackagesToken(token) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', packageEncryptionSecret, iv);
+  cipher.setAAD(Buffer.from('noxen-packages-token-v1'));
+  const ciphertext = Buffer.concat([cipher.update(token, 'utf8'), cipher.final()]);
+  return { iv: iv.toString('base64'), authTag: cipher.getAuthTag().toString('base64'), ciphertext: ciphertext.toString('base64') };
+}
+
+function decryptPackagesToken(record) {
+  try {
+    const decipher = crypto.createDecipheriv('aes-256-gcm', packageEncryptionSecret, Buffer.from(record.iv, 'base64'));
+    decipher.setAAD(Buffer.from('noxen-packages-token-v1'));
+    decipher.setAuthTag(Buffer.from(record.authTag, 'base64'));
+    const token = Buffer.concat([
+      decipher.update(Buffer.from(record.ciphertext, 'base64')),
+      decipher.final(),
+    ]).toString('utf8');
+    if (!/^nst_[A-Za-z0-9_-]{43}$/.test(token)) throw new Error('invalid token');
+    return token;
+  } catch (err) {
+    throw new Error('Не удалось восстановить токен интеграции Пакетов Noxen.');
+  }
+}
+
+async function ensurePackagesToken() {
+  if (packageTokenCreation) return packageTokenCreation;
+  if (database.noxenPackages.tokenRecord) return decryptPackagesToken(database.noxenPackages.tokenRecord);
+  packageTokenCreation = (async () => {
+    const token = 'nst_' + crypto.randomBytes(32).toString('base64url');
+    database.noxenPackages.tokenRecord = encryptPackagesToken(token);
+    if (!await persist()) {
+      database.noxenPackages.tokenRecord = null;
+      throw new Error('Не удалось сохранить токен интеграции Пакетов Noxen.');
+    }
+    return token;
+  })();
+  try {
+    return await packageTokenCreation;
+  } finally {
+    packageTokenCreation = null;
+  }
+}
+
+async function ensurePackagesCode() {
+  const token = await ensurePackagesToken();
+  return crypto.createHash('sha256').update(token, 'utf8').digest('hex');
+}
+
+function clearPackagesCache() {
+  packageCache.clear();
+}
+
+function retryAfterMilliseconds(value) {
+  if (!value) return 30000;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.max(1000, seconds * 1000);
+  const date = Date.parse(value);
+  return Number.isFinite(date) ? Math.max(1000, date - Date.now()) : 30000;
+}
+
+async function setPackagesAccess(activated, accessDisabled) {
+  const state = database.noxenPackages;
+  if (state.activated === activated && state.accessDisabled === accessDisabled) return;
+  state.activated = activated;
+  state.accessDisabled = accessDisabled;
+  await persist();
+}
+
+async function requestPackages(url, { force = false, cacheSeconds = 60, parseJson = true } = {}) {
+  const now = Date.now();
+  const cacheKey = url;
+  const cached = packageCache.get(cacheKey);
+  if (!force && cached && cached.expiresAt > now) return { status: 200, data: cached.data, cached: true };
+  if (packageRetryAfter > now) {
+    const error = new Error('Noxen временно ограничил запросы. Повторите позже.');
+    error.code = 'rate_limited';
+    error.retryAfterMs = packageRetryAfter - now;
+    throw error;
+  }
+
+  const token = await ensurePackagesToken();
+  let response;
+  try {
+    response = await fetch(url, {
+      method: 'GET',
+      headers: { Authorization: 'Bearer ' + token, Accept: 'application/json' },
+      cache: 'no-store',
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch (err) {
+    throw new Error('Не удалось связаться с API Пакетов Noxen.');
+  }
+
+  if (response.status === 429) {
+    packageRetryAfter = Date.now() + retryAfterMilliseconds(response.headers.get('retry-after'));
+    const error = new Error('Noxen временно ограничил запросы. Повторите позже.');
+    error.code = 'rate_limited';
+    error.retryAfterMs = packageRetryAfter - Date.now();
+    return { status: 429, error };
+  }
+  if (response.status === 401 || response.status === 403) {
+    clearPackagesCache();
+    const wasActivated = database.noxenPackages.activated;
+    if (wasActivated) await setPackagesAccess(true, true);
+    return { status: response.status, state: wasActivated ? 'disabled' : response.status === 401 ? 'pending' : 'disabled' };
+  }
+  if (!response.ok) throw new Error('API Пакетов Noxen ответил ошибкой ' + response.status + '.');
+
+  let data = null;
+  if (parseJson && response.status !== 204) {
+    try { data = await response.json(); } catch (err) { throw new Error('API Пакетов Noxen вернул некорректный ответ.'); }
+  }
+  await setPackagesAccess(true, false);
+  packageRetryAfter = 0;
+  if (cacheSeconds > 0) packageCache.set(cacheKey, { expiresAt: Date.now() + Math.min(cacheSeconds, 60) * 1000, data });
+  return { status: response.status, data, cached: false };
+}
+
+async function checkPackagesActivation({ force = false } = {}) {
+  await ensurePackagesToken();
+  const result = await requestPackages(PACKAGES_API + '?page=1&limit=1', { force, cacheSeconds: 30, parseJson: false });
+  if (result.status === 200) return { state: 'active' };
+  if (result.status === 401 || result.status === 403) return { state: result.state };
+  if (result.status === 429) throw result.error;
+  return { state: 'active' };
+}
+
+async function listPackages({ page = 1, status = '', force = false } = {}) {
+  const safePage = Number.isSafeInteger(page) && page > 0 ? page : 1;
+  const query = new URLSearchParams({ page: String(safePage), limit: '50' });
+  if (typeof status === 'string' && status) query.set('status', status.slice(0, 80));
+  const result = await requestPackages(PACKAGES_API + '?' + query.toString(), { force, cacheSeconds: 60 });
+  if (result.status === 401 || result.status === 403) throw Object.assign(new Error(result.state === 'pending' ? 'Ожидает подтверждения' : 'Доступ отключён'), { code: result.state });
+  if (result.status === 429) throw result.error;
+  if (!result.data || !Array.isArray(result.data.items) || !Number.isSafeInteger(result.data.total) || result.data.total < 0) {
+    throw new Error('API Пакетов Noxen вернул некорректный список.');
+  }
+  return { items: result.data.items, total: result.data.total, status: result.data.status };
+}
+
+async function findPackage(id, { force = false } = {}) {
+  const safeId = typeof id === 'string' ? id.trim() : '';
+  if (!/^pkg_[A-Za-z0-9_-]{1,120}$/.test(safeId)) throw new Error('Введите корректный ID пакета формата pkg_…');
+  const query = new URLSearchParams({ id: safeId });
+  const result = await requestPackages(PACKAGES_API + '?' + query.toString(), { force, cacheSeconds: 60 });
+  if (result.status === 401 || result.status === 403) throw Object.assign(new Error(result.state === 'pending' ? 'Ожидает подтверждения' : 'Доступ отключён'), { code: result.state });
+  if (result.status === 429) throw result.error;
+  if (!result.data || !result.data.item || typeof result.data.item !== 'object' || Array.isArray(result.data.item)) {
+    throw new Error('Пакет не найден или API Пакетов Noxen вернул некорректную карточку.');
+  }
+  return result.data.item;
 }
 
 function keyId(key) {
@@ -588,6 +763,13 @@ async function handle(req, res, pathname, activeKeyIds = [], revokeUserKey = nul
 
 module.exports = {
   initialize,
+  packages: {
+    ensureCode: ensurePackagesCode,
+    checkActivation: checkPackagesActivation,
+    list: listPackages,
+    find: findPackage,
+    clearCache: clearPackagesCache,
+  },
   keyId,
   isKeyDisabled,
   recordKey,

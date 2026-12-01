@@ -9,6 +9,7 @@ services:
       HOST: "0.0.0.0"
       DATA_DIR: /data
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
     volumes:
       - noxen-data:/data
 

@@ -16,6 +16,7 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const admin = require('./admin-server.js');
+const telegramBot = require('./telegram-bot.js');
 
 const PORT = Number(process.env.PORT || 8080);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -33,8 +34,8 @@ const activeChatRequests = new Map();
 let userKeyEncryptionSecret = null;
 let persistedUserKeys = {};
 let userKeyWriteQueue = Promise.resolve();
-admin.initialize(DATA_DIR);
 initializeUserKeyStore();
+admin.initialize(DATA_DIR, userKeyEncryptionSecret);
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -840,14 +841,18 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+let stopTelegramBot = () => {};
+
 server.listen(PORT, HOST, () => {
   console.log('[noxen] слушает http://' + HOST + ':' + PORT);
   console.log('[noxen] API-провайдер: Noxen (' + NOXEN_BASE + ')');
   console.log('[noxen] API-ключи пользователей хранятся в зашифрованном виде в постоянном каталоге данных.');
+  stopTelegramBot = telegramBot.startTelegramBot(process.env.TELEGRAM_BOT_TOKEN || '', admin.packages);
 });
 
 for (const signal of ['SIGTERM', 'SIGINT']) {
   process.on(signal, () => {
+    stopTelegramBot();
     server.close(() => process.exit(0));
   });
 }

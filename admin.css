@@ -132,3 +132,8 @@ td { color: #e6e4ed; }
 
 .button.enable { border-color: #3d765f; background: #14241d; color: #a9e5c7; }
 .button.enable:hover:not(:disabled) { border-color: #5aab88; background: #1b3328; }
+
+
+.button-link { display: inline-flex; align-items: center; text-decoration: none; }
+.packages-panel { margin-bottom: 14px; }
+.packages-panel .section-note { margin-bottom: 12px; }
