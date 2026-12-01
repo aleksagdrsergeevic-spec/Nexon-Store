@@ -2,11 +2,10 @@
 
 import { el } from '../dom.js';
 import { icon } from '../icons.js';
-import { openModelSheet } from '../components/model-selector.js';
 import { store } from '../store.js';
-import { modelState, compactName } from '../models.js';
+import { modelState } from '../models.js';
 
-export function homeScreen({ status, onStart, onOpenIdeas, onOpenProfile }) {
+export function homeScreen({ status, onStart, onOpenProfile }) {
   const view = el('section', { class: 'view' });
   const scroll = el('div', { class: 'home' });
 
@@ -17,14 +16,13 @@ export function homeScreen({ status, onStart, onOpenIdeas, onOpenProfile }) {
     el('span', { class: 'logo-word', text: 'NOXEN' }),
     el('span', { class: 'logo-sub', text: 'STORE' }),
   ]));
-  hero.appendChild(el('h1', { class: 'hero-title', html: 'Все нейросети<br />в одном чате' }));
+  hero.appendChild(el('h1', { class: 'hero-title', html: 'Все AI-агенты<br />в одном чате' }));
   hero.appendChild(el('p', {
     class: 'hero-sub',
     text: 'Один диалог — доступные модели Noxen. Выбирайте модель под задачу и не теряйте историю.',
   }));
   scroll.appendChild(hero);
 
-  /* статус подключения */
   const stats = store.stats();
   const connected = status.ready;
   const statusCard = el('button', { class: 'status-card' + (connected ? '' : ' status-card--warn'), type: 'button' });
@@ -50,9 +48,7 @@ export function homeScreen({ status, onStart, onOpenIdeas, onOpenProfile }) {
   statusCard.addEventListener('click', onOpenProfile);
   scroll.appendChild(statusCard);
 
-  /* плитки */
   const tiles = el('div', { class: 'tiles' });
-
   const tile = (iconName, title, sub, onClick) => {
     const button = el('button', { class: 'tile', type: 'button' });
     const iconWrap = el('span', { class: 'tile-icon' });
@@ -62,37 +58,12 @@ export function homeScreen({ status, onStart, onOpenIdeas, onOpenProfile }) {
     return button;
   };
 
-  const modelTile = tile('slab', 'Модель', compactName(store.settings().model) || 'не выбрана', () => pickModel());
-
   tiles.append(
     tile('message', 'Чат', 'Начать диалог', () => onStart('chat')),
     tile('image', 'Картинка', 'Разбор изображений', () => onStart('image')),
-    tile('sparkles', 'Идеи', 'Готовые запросы', onOpenIdeas),
-    modelTile,
   );
   scroll.appendChild(tiles);
 
-  scroll.appendChild(el('p', {
-    class: 'home-note',
-    text: 'Ответы приходят от моделей Noxen. Тексты запросов и ответов сохраняются на сервере приложения для админ-панели.',
-  }));
-
-  function updateModelTile() {
-    const sub = modelTile.querySelector('.tile-sub');
-    if (sub) sub.textContent = compactName(store.settings().model) || 'не выбрана';
-  }
-
-  function pickModel() {
-    openModelSheet({
-      currentId: store.settings().model,
-      onPick: (id) => {
-        store.setSetting('model', id);
-        updateModelTile();
-      },
-    });
-  }
-
   view.appendChild(scroll);
-
-  return { view, updateModelTile };
+  return { view };
 }

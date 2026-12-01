@@ -9,7 +9,7 @@ import { startTurn } from './conversation.js';
 import { bottomNav } from './components/bottom-nav.js';
 import { homeScreen } from './screens/home.js';
 import { chatScreen } from './screens/chat.js';
-import { ideasScreen } from './screens/ideas.js';
+import { modelsScreen } from './screens/models.js';
 import { createScreen } from './screens/create.js';
 import { historyScreen } from './screens/history.js';
 import { profileScreen } from './screens/profile.js';
@@ -230,7 +230,7 @@ function render() {
   }
 
   if (route.name === 'ideas') {
-    mount(ideasScreen({
+    mount(modelsScreen({
       status: appState.status,
       onUse: (text) => {
         // текст подставляется в композер нового чата, отправляет пользователь

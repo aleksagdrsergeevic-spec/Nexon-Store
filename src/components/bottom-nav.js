@@ -1,11 +1,11 @@
-// Нижняя навигация: Главная · Идеи · Создать · История · Профиль.
+// Нижняя навигация: Главная · Модели · Создать · История · Профиль.
 
 import { el } from '../dom.js';
 import { icon } from '../icons.js';
 
 const ITEMS = [
   { key: 'home', label: 'Главная', icon: 'home' },
-  { key: 'ideas', label: 'Идеи', icon: 'sparkles' },
+  { key: 'ideas', label: 'Модели', icon: 'slab' },
   { key: 'create', label: 'Создать', icon: 'plus', className: 'nav-item--create' },
   { key: 'history', label: 'История', icon: 'history' },
   { key: 'profile', label: 'Профиль', icon: 'user' },

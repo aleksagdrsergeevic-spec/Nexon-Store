@@ -25,7 +25,7 @@ const PATHS = {
     '<path d="M12 3l1.8 4.9L18.7 9.7l-4.9 1.8L12 16.4l-1.8-4.9L5.3 9.7l4.9-1.8z"/><path d="M18 15.5l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z"/>',
   history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 8v4.5l3 1.8"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
-  message: '<path d="M21 12a8 8 0 0 1-8 8H8l-5 3 1.4-4.3A8 8 0 0 1 11 4h2a8 8 0 0 1 8 8z"/>',
+  message: '<path d="M20 12a8 8 0 0 1-8 8H8l-4 2.5 1.3-4A8 8 0 0 1 11 4h1a8 8 0 0 1 8 8z"/>',
   image:
     '<rect width="18" height="18" x="3" y="3" rx="3"/><circle cx="9" cy="9" r="1.6"/><path d="m21 15-4.5-4.5L6 21"/>',
   gift: '<rect width="18" height="12" x="3" y="9" rx="2.5"/><path d="M3 13h18"/><path d="M12 9V3"/><path d="M8 3h4a2 2 0 0 1 0 4H8a2 2 0 0 1 0-4z"/><path d="M16 3h-4a2 2 0 0 0 0 4h4a2 2 0 0 0 0-4z"/>',

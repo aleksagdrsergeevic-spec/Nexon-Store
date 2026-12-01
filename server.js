@@ -776,7 +776,7 @@ async function serveStatic(pathname, res) {
     res.writeHead(200, {
       ...SECURITY_HEADERS,
       'Content-Type': type,
-      'Cache-Control': ext === '.html' ? 'no-store' : 'public, max-age=300',
+      'Cache-Control': ['.html', '.js', '.css'].includes(ext) ? 'no-store' : 'public, max-age=300',
       'Content-Length': data.length,
     });
     res.end(data);
