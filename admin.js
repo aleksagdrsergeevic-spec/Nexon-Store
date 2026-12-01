@@ -86,7 +86,7 @@ function renderKeySearch(data) {
   const cards = [
     ['Ключ', key.maskedKey],
     ['Отпечаток', key.fingerprint],
-    ['Состояние', key.active ? 'Активен сейчас' : 'Не в активной сессии'],
+    ['Доступ', key.disabled ? 'Отключён на сайте' : key.active ? 'Подключён' : 'Не в активной сессии'],
     ['Остаток Noxen', key.remainingUnits === null ? '—' : formatNumber(key.remainingUnits) + ' ед.'],
     ['Запросы', formatNumber(key.requests)],
     ['Чаты', formatNumber(chats.length)],
@@ -102,6 +102,15 @@ function renderKeySearch(data) {
     card.append(node('span', 'key-detail-label', label), node('strong', '', value));
     details.appendChild(card);
   }
+
+  const statusButton = $('keyStatusButton');
+  statusButton.textContent = key.disabled ? 'Включить' : 'Отключить';
+  statusButton.dataset.disabled = String(Boolean(key.disabled));
+  statusButton.classList.toggle('danger', !key.disabled);
+  statusButton.classList.toggle('enable', Boolean(key.disabled));
+  statusButton.disabled = false;
+  $('keyStatusMessage').textContent = '';
+  $('keyStatusMessage').classList.remove('success');
 
   const list = $('keyChatList');
   list.replaceChildren();
@@ -204,6 +213,33 @@ $('keySearchForm').addEventListener('submit', async (event) => {
     $('keySearchMessage').textContent = 'Ключ найден';
   } catch (error) {
     $('keySearchMessage').textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$('keyStatusButton').addEventListener('click', async () => {
+  const button = $('keyStatusButton');
+  const disabled = button.dataset.disabled !== 'true';
+  if (disabled && !window.confirm('Отключить ключ на этом сайте? Доступ будет заблокирован, но зашифрованные подключения сохранятся. Кнопка «Включить» восстановит доступ. Сам ключ Noxen останется действующим у провайдера.')) return;
+
+  button.disabled = true;
+  const message = $('keyStatusMessage');
+  message.classList.remove('success');
+  message.textContent = disabled ? 'Отключение…' : 'Включение…';
+  try {
+    const data = await api('/api/admin/key-status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lookupId: currentLookupId, disabled }),
+    });
+    renderKeySearch(data);
+    message.textContent = data.disabled
+      ? 'Ключ отключён на сайте. Заблокировано подключений: ' + formatNumber(data.disabledSessions)
+      : 'Ключ включён. Сохранённые подключения снова доступны.';
+    message.classList.add('success');
+  } catch (error) {
+    message.textContent = error.message;
   } finally {
     button.disabled = false;
   }

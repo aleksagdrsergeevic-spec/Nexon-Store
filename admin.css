@@ -116,3 +116,19 @@ td { color: #e6e4ed; }
   tbody td:last-child { border-bottom: 0; }
   .key-label { white-space: normal; }
 }
+
+
+
+.button.danger { border-color: #8c4147; background: #2a1519; color: #ffb0b3; }
+.button.danger:hover:not(:disabled) { border-color: #c65a62; background: #3a1b20; }
+.message.success { color: var(--green); }
+.key-actions { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
+.key-actions .message { margin: 0; }
+@media (max-width: 600px) {
+  .key-actions { align-items: stretch; flex-direction: column; gap: 4px; }
+  .key-actions .button { width: 100%; }
+}
+
+
+.button.enable { border-color: #3d765f; background: #14241d; color: #a9e5c7; }
+.button.enable:hover:not(:disabled) { border-color: #5aab88; background: #1b3328; }

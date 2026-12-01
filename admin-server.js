@@ -34,7 +34,7 @@ function previewAdminAccess(req) {
 }
 
 function emptyDatabase() {
-  return { version: 1, keys: {}, requests: [] };
+  return { version: 1, keys: {}, requests: [], disabledKeys: {} };
 }
 
 function initialize(directory) {
@@ -45,9 +45,12 @@ function initialize(directory) {
 
   try {
     const loaded = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
-    if (!loaded || loaded.version !== 1 || !loaded.keys || typeof loaded.keys !== 'object' || !Array.isArray(loaded.requests)) {
+    if (!loaded || loaded.version !== 1 || !loaded.keys || typeof loaded.keys !== 'object' || Array.isArray(loaded.keys)
+      || !Array.isArray(loaded.requests)
+      || (loaded.disabledKeys !== undefined && (!loaded.disabledKeys || typeof loaded.disabledKeys !== 'object' || Array.isArray(loaded.disabledKeys)))) {
       throw new Error('Неверный формат файла данных админ-панели');
     }
+    loaded.disabledKeys = loaded.disabledKeys || {};
     database = loaded;
   } catch (err) {
     if (err.code === 'ENOENT') database = emptyDatabase();
@@ -72,6 +75,10 @@ function persist() {
 
 function keyId(key) {
   return crypto.createHash('sha256').update(String(key)).digest('hex');
+}
+
+function isKeyDisabled(keyIdValue) {
+  return Boolean(database && /^[a-f0-9]{64}$/.test(keyIdValue) && database.disabledKeys[keyIdValue]);
 }
 
 function safeTokenCount(value) {
@@ -372,6 +379,7 @@ function summarizeKey(keyIdValue, activeKeyIds) {
     remainingUnits: key.remainingUnits,
     remainingAt: key.remainingAt,
     active: new Set(activeKeyIds || []).has(key.id),
+    disabled: isKeyDisabled(keyIdValue),
     requests,
     confirmedTokens: tokenizedRequests ? totalTokens : null,
     tokenizedRequests,
@@ -424,7 +432,7 @@ function summarizeChats(keyIdValue) {
     .sort((a, b) => b.lastActivityAt - a.lastActivityAt);
 }
 
-async function handle(req, res, pathname, activeKeyIds = []) {
+async function handle(req, res, pathname, activeKeyIds = [], revokeUserKey = null) {
   if (pathname === '/api/admin/session') {
     if (req.method !== 'GET') return sendJson(res, 405, { error: { message: 'Нужен GET' } });
     const previewAccess = previewAdminAccess(req);
@@ -461,7 +469,7 @@ async function handle(req, res, pathname, activeKeyIds = []) {
   }
 
   const getRoutes = ['/api/admin/dashboard'];
-  const postRoutes = ['/api/admin/key-search', '/api/admin/chat-history'];
+  const postRoutes = ['/api/admin/key-search', '/api/admin/chat-history', '/api/admin/key-status'];
   if (!getRoutes.includes(pathname) && !postRoutes.includes(pathname)) {
     return sendJson(res, 404, { error: { message: 'Неизвестный маршрут админ-панели' } });
   }
@@ -471,6 +479,42 @@ async function handle(req, res, pathname, activeKeyIds = []) {
   const previewAccess = previewAdminAccess(req);
   if (!isAdminConfigured() && !previewAccess) return sendJson(res, 503, { error: { message: 'Админ-панель требует ADMIN_PASSWORD длиной не менее 16 символов на сервере VPS.' } });
   if (!previewAccess && !adminSession(req)) return sendJson(res, 401, { error: { message: 'Войдите в админ-панель.' } });
+
+  if (pathname === '/api/admin/key-status') {
+    let body;
+    try { body = await readBody(req); } catch (err) { return sendJson(res, 400, { error: { message: 'Некорректный запрос' } }); }
+    const lookupId = typeof body.lookupId === 'string' ? body.lookupId : '';
+    if (!/^[a-f0-9]{64}$/.test(lookupId) || !database.keys[lookupId]) {
+      return sendJson(res, 404, { error: { message: 'Ключ не найден. Повторите поиск.' } });
+    }
+    if (typeof body.disabled !== 'boolean') return sendJson(res, 400, { error: { message: 'Не указан новый статус ключа.' } });
+
+    const previousDisabledAt = database.disabledKeys[lookupId];
+    if (body.disabled) database.disabledKeys[lookupId] = previousDisabledAt || Date.now();
+    else delete database.disabledKeys[lookupId];
+    if (!await persist()) {
+      if (previousDisabledAt === undefined) delete database.disabledKeys[lookupId];
+      else database.disabledKeys[lookupId] = previousDisabledAt;
+      return sendJson(res, 500, { error: { message: 'Не удалось сохранить статус ключа.' } });
+    }
+
+    let disabledSessions = 0;
+    if (body.disabled && revokeUserKey) {
+      try {
+        disabledSessions = await revokeUserKey(lookupId);
+      } catch (err) {
+        return sendJson(res, 500, { error: { message: 'Ключ заблокирован, но активные подключения не удалось отключить. Повторите действие.' } });
+      }
+    }
+    const activeIds = body.disabled ? activeKeyIds.filter((id) => id !== lookupId) : activeKeyIds;
+    return sendJson(res, 200, {
+      lookupId,
+      key: summarizeKey(lookupId, activeIds),
+      chats: summarizeChats(lookupId),
+      disabled: body.disabled,
+      disabledSessions,
+    });
+  }
 
   if (pathname === '/api/admin/key-search') {
     let body;
@@ -507,6 +551,7 @@ async function handle(req, res, pathname, activeKeyIds = []) {
 module.exports = {
   initialize,
   keyId,
+  isKeyDisabled,
   recordKey,
   beginTurn,
   observeSseChunk,

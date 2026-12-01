@@ -29,6 +29,7 @@ const SESSION_RENEW_WINDOW = 24 * 60 * 60 * 1000;
 const USER_KEY_STORE_FILE = path.join(DATA_DIR, 'noxen-user-keys.json');
 const USER_KEY_SECRET_FILE = path.join(DATA_DIR, 'noxen-session-encryption.key');
 const sessions = new Map();
+const activeChatRequests = new Map();
 let userKeyEncryptionSecret = null;
 let persistedUserKeys = {};
 let userKeyWriteQueue = Promise.resolve();
@@ -205,6 +206,10 @@ function sessionFor(req, res) {
     persistUserKeys().catch(() => {});
     return null;
   }
+  if (admin.isKeyDisabled(session.keyId || admin.keyId(session.key))) {
+    sessions.delete(id);
+    return null;
+  }
 
   session.expiresAt = now + SESSION_TTL;
   const saved = persistedUserKeys[id];
@@ -214,6 +219,33 @@ function sessionFor(req, res) {
   }
   if (res) setSessionCookie(req, res, id);
   return session;
+}
+
+async function revokeUserKey(keyId) {
+  const matchingIds = new Set();
+  for (const [id, session] of sessions) {
+    if ((session.keyId || admin.keyId(session.key)) === keyId) matchingIds.add(id);
+  }
+  for (const [id, saved] of Object.entries(persistedUserKeys)) {
+    const session = sessions.get(id) || decryptUserSession(id, saved);
+    if (session && (session.keyId || admin.keyId(session.key)) === keyId) matchingIds.add(id);
+  }
+
+  for (const id of matchingIds) sessions.delete(id);
+  const requests = activeChatRequests.get(keyId);
+  if (requests) {
+    for (const controller of requests) controller.abort();
+    activeChatRequests.delete(keyId);
+  }
+  return matchingIds.size;
+}
+
+function isDisabledSavedSession(id) {
+  if (!/^[a-f0-9]{64}$/.test(id)) return false;
+  const saved = persistedUserKeys[id];
+  if (!saved) return false;
+  const session = sessions.get(id) || decryptUserSession(id, saved);
+  return Boolean(session && admin.isKeyDisabled(session.keyId || admin.keyId(session.key)));
 }
 
 function pruneSessions() {
@@ -456,6 +488,10 @@ async function handleConnection(req, res) {
     await persistUserKeys();
   }
   setSessionCookie(req, res, '', true);
+  const keyRecordId = admin.keyId(key);
+  if (admin.isKeyDisabled(keyRecordId)) {
+    return json(res, 403, { error: { message: 'Этот ключ отключён администратором для данного сайта.' } });
+  }
 
   try {
     const check = await noxenRequest(key, 'check', { timeout: 90000 });
@@ -474,9 +510,15 @@ async function handleConnection(req, res) {
       return json(res, failure.status, { error: { message: failure.message, status: failure.status } });
     }
     const models = shapeModels(await catalogResponse.json());
+    if (admin.isKeyDisabled(keyRecordId)) {
+      return json(res, 403, { error: { message: 'Этот ключ отключён администратором для данного сайта.' } });
+    }
 
     pruneSessions();
-    const keyRecordId = await admin.recordKey(key, wallet.remaining);
+    await admin.recordKey(key, wallet.remaining);
+    if (admin.isKeyDisabled(keyRecordId)) {
+      return json(res, 403, { error: { message: 'Этот ключ отключён администратором для данного сайта.' } });
+    }
     const id = /^[a-f0-9]{64}$/.test(previousId) ? previousId : crypto.randomBytes(32).toString('hex');
     const session = {
       key,
@@ -486,6 +528,11 @@ async function handleConnection(req, res) {
     };
     persistedUserKeys[id] = encryptUserSession(id, session);
     await persistUserKeys();
+    if (admin.isKeyDisabled(keyRecordId)) {
+      delete persistedUserKeys[id];
+      await persistUserKeys();
+      return json(res, 403, { error: { message: 'Этот ключ отключён администратором для данного сайта.' } });
+    }
     sessions.set(id, session);
     setSessionCookie(req, res, id);
     return json(res, 200, { ok: true, provider: 'Noxen', modelCount: models.length });
@@ -576,6 +623,11 @@ async function handleChat(req, res) {
   }
 
   const tracker = await admin.beginTurn(session.key, body.chatId, model, body.messages);
+  const keyId = session.keyId || admin.keyId(session.key);
+  if (admin.isKeyDisabled(keyId)) {
+    await admin.finishTurn(tracker, 'stopped');
+    return json(res, 403, { error: { message: 'Этот ключ отключён администратором для данного сайта.' } });
+  }
   const payload = {
     model,
     messages: body.messages,
@@ -584,8 +636,19 @@ async function handleChat(req, res) {
   };
 
   const controller = new AbortController();
-  // Клиент ушёл (закрыл вкладку или нажал «Остановить») — прерываем апстрим.
+  let keyRequests = activeChatRequests.get(keyId);
+  if (!keyRequests) {
+    keyRequests = new Set();
+    activeChatRequests.set(keyId, keyRequests);
+  }
+  keyRequests.add(controller);
+  // Клиент ушёл или администратор отключил ключ — прерываем апстрим.
   res.on('close', () => {
+    const requests = activeChatRequests.get(keyId);
+    if (requests) {
+      requests.delete(controller);
+      if (!requests.size) activeChatRequests.delete(keyId);
+    }
     if (!res.writableEnded) controller.abort();
   });
 
@@ -603,7 +666,10 @@ async function handleChat(req, res) {
     });
   } catch (err) {
     await admin.finishTurn(tracker, controller.signal.aborted ? 'stopped' : 'error');
-    if (controller.signal.aborted || res.destroyed) return;
+    if (res.destroyed) return;
+    if (controller.signal.aborted) {
+      return json(res, 403, { error: { message: 'Этот ключ отключён администратором для данного сайта.' } });
+    }
     return json(res, 502, { error: { message: 'Noxen недоступен: ' + errorMessage(err, session.key) } });
   }
 
@@ -624,6 +690,9 @@ async function handleChat(req, res) {
     } catch (err) {
       await admin.finishTurn(tracker, controller.signal.aborted ? 'stopped' : 'error');
       if (res.destroyed) return;
+      if (controller.signal.aborted) {
+        return json(res, 403, { error: { message: 'Этот ключ отключён администратором для данного сайта.' } });
+      }
       return json(res, 502, { error: { message: 'Не удалось прочитать ответ Noxen.' } });
     }
     admin.observeJsonResponse(tracker, text);
@@ -655,9 +724,12 @@ async function handleChat(req, res) {
     }
   } catch (err) {
     streamError = !controller.signal.aborted;
-    if (streamError) {
+    if (streamError || (!res.destroyed && controller.signal.aborted)) {
+      const message = streamError
+        ? errorMessage(err, session.key)
+        : 'Этот ключ отключён администратором для данного сайта.';
       try {
-        res.write('data: ' + JSON.stringify({ error: { message: errorMessage(err, session.key) } }) + '\n\n');
+        res.write('data: ' + JSON.stringify({ error: { message } }) + '\n\n');
       } catch (writeErr) {
         /* соединение уже закрыто */
       }
@@ -732,13 +804,14 @@ const server = http.createServer(async (req, res) => {
       const activeKeyIds = [...sessions.values()]
         .filter((session) => session.expiresAt > Date.now())
         .map((session) => session.keyId || admin.keyId(session.key));
-      return await admin.handle(req, res, pathname, activeKeyIds);
+      return await admin.handle(req, res, pathname, activeKeyIds, revokeUserKey);
     }
     if (pathname === '/api/connection') return await handleConnection(req, res);
     if (pathname === '/api/status') {
       if (req.method !== 'GET') return json(res, 405, { error: { message: 'Нужен GET' } });
       const session = sessionFor(req, res);
-      if (!session && sessionIdFrom(req)) setSessionCookie(req, res, '', true);
+      const sessionId = sessionIdFrom(req);
+      if (!session && sessionId && !isDisabledSavedSession(sessionId)) setSessionCookie(req, res, '', true);
       return json(res, 200, {
         ok: true,
         provider: 'Noxen',
