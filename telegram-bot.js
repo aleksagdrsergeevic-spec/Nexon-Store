@@ -66,8 +66,9 @@ function errorText(error) {
   return error && typeof error.message === 'string' ? error.message : 'Не удалось выполнить запрос к Noxen.';
 }
 
-function startTelegramBot(token, packageService) {
+function startTelegramBot(token, packageService, adminUrl) {
   if (typeof token !== 'string' || !token.trim()) return () => {};
+  const panelUrl = String(adminUrl || '').trim();
   const botToken = token.trim();
   let stopped = false;
   let offset = 0;
@@ -119,6 +120,11 @@ function startTelegramBot(token, packageService) {
     }
     const sent = await sendMessage(chatId, text, replyMarkup);
     return sent && sent.message_id;
+  }
+
+  function panelKeyboard() {
+    if (!/^https:\/\//i.test(panelUrl)) return undefined;
+    return { inline_keyboard: [[{ text: 'Открыть админ-панель', web_app: { url: panelUrl } }]] };
   }
 
   function activationKeyboard(userId, chatId, code) {
@@ -321,9 +327,7 @@ function startTelegramBot(token, packageService) {
       const name = command[1].toLowerCase();
       const argument = (command[2] || '').trim();
       if (name === 'start') {
-        await sendMessage(chatId, 'Панель управления Noxen. Выберите раздел.', {
-          inline_keyboard: [[makeAction('Пакеты Noxen', userId, chatId, 'open')]],
-        });
+        await sendMessage(chatId, 'Noxen Panel:', panelKeyboard());
       } else if (name === 'packages') {
         await openPackages(chatId, userId);
       } else if (argument) {

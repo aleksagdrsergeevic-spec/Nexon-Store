@@ -10,6 +10,7 @@ services:
       DATA_DIR: /data
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      ADMIN_PUBLIC_URL: ${ADMIN_PUBLIC_URL:-}
     volumes:
       - noxen-data:/data
 

@@ -847,7 +847,7 @@ server.listen(PORT, HOST, () => {
   console.log('[noxen] слушает http://' + HOST + ':' + PORT);
   console.log('[noxen] API-провайдер: Noxen (' + NOXEN_BASE + ')');
   console.log('[noxen] API-ключи пользователей хранятся в зашифрованном виде в постоянном каталоге данных.');
-  stopTelegramBot = telegramBot.startTelegramBot(process.env.TELEGRAM_BOT_TOKEN || '', admin.packages);
+  stopTelegramBot = telegramBot.startTelegramBot(process.env.TELEGRAM_BOT_TOKEN || '', admin.packages, process.env.ADMIN_PUBLIC_URL || '');
 });
 
 for (const signal of ['SIGTERM', 'SIGINT']) {
