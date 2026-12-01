@@ -842,17 +842,20 @@ const server = http.createServer(async (req, res) => {
 });
 
 let stopTelegramBot = () => {};
+let stopWelcomeBot = () => {};
 
 server.listen(PORT, HOST, () => {
   console.log('[noxen] слушает http://' + HOST + ':' + PORT);
   console.log('[noxen] API-провайдер: Noxen (' + NOXEN_BASE + ')');
   console.log('[noxen] API-ключи пользователей хранятся в зашифрованном виде в постоянном каталоге данных.');
-  stopTelegramBot = telegramBot.startTelegramBot(process.env.TELEGRAM_BOT_TOKEN || '', admin.packages);
+  stopTelegramBot = telegramBot.startTelegramBot(process.env.TELEGRAM_BOT_TOKEN || '', admin.packages, process.env.ADMIN_PUBLIC_URL || '');
+  stopWelcomeBot = telegramBot.startWelcomeBot(process.env.TELEGRAM_WELCOME_BOT_TOKEN || '', process.env.PUBLIC_APP_URL || '');
 });
 
 for (const signal of ['SIGTERM', 'SIGINT']) {
   process.on(signal, () => {
     stopTelegramBot();
+    stopWelcomeBot();
     server.close(() => process.exit(0));
   });
 }
