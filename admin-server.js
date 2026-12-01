@@ -304,45 +304,23 @@ function loginRateLimited(req) {
 
 function aggregates(activeKeyIds) {
   const active = new Set(activeKeyIds || []);
-  const byKey = new Map();
   let totalTokens = 0;
   let tokenizedRequests = 0;
   const chats = new Set();
 
   for (const request of database.requests) {
-    if (!byKey.has(request.keyId)) byKey.set(request.keyId, { requests: 0, totalTokens: 0, tokenizedRequests: 0 });
-    const summary = byKey.get(request.keyId);
-    summary.requests += 1;
     chats.add(request.keyId + ':' + request.chatId);
     if (request.usage && request.usage.totalTokens !== null) {
-      summary.totalTokens += request.usage.totalTokens;
-      summary.tokenizedRequests += 1;
       totalTokens += request.usage.totalTokens;
       tokenizedRequests += 1;
     }
   }
 
-  const keys = Object.values(database.keys).map((key) => {
-    const summary = byKey.get(key.id) || { requests: 0, totalTokens: 0, tokenizedRequests: 0 };
-    return {
-      fingerprint: key.id.slice(0, 12),
-      maskedKey: key.maskedKey,
-      firstSeenAt: key.firstSeenAt,
-      lastSeenAt: key.lastSeenAt,
-      remainingUnits: key.remainingUnits,
-      remainingAt: key.remainingAt,
-      active: active.has(key.id),
-      requests: summary.requests,
-      confirmedTokens: summary.tokenizedRequests ? summary.totalTokens : null,
-      tokenizedRequests: summary.tokenizedRequests,
-    };
-  }).sort((a, b) => b.lastSeenAt - a.lastSeenAt);
-
+  const keyIds = Object.keys(database.keys);
   return {
-    keys,
     totals: {
-      keys: keys.length,
-      activeKeys: keys.filter((key) => key.active).length,
+      keys: keyIds.length,
+      activeKeys: keyIds.filter((id) => active.has(id)).length,
       requests: database.requests.length,
       chats: chats.size,
       confirmedTokens: tokenizedRequests ? totalTokens : null,

@@ -58,39 +58,6 @@ function renderSummary(totals) {
   }
 }
 
-function renderKeys(keys) {
-  const body = $('keyBody');
-  body.replaceChildren();
-  $('emptyKeys').classList.toggle('hidden', keys.length > 0);
-  for (const item of keys) {
-    const row = document.createElement('tr');
-    const keyCell = document.createElement('td');
-    keyCell.dataset.label = 'Ключ';
-    keyCell.append(node('span', 'key-label', item.maskedKey), node('span', 'fingerprint', item.fingerprint));
-    row.appendChild(keyCell);
-
-    const stateCell = node('td');
-    stateCell.dataset.label = 'Сессия';
-    stateCell.appendChild(node('span', 'state' + (item.active ? ' active' : ''), item.active ? 'Активна' : 'Неактивна'));
-    row.appendChild(stateCell);
-
-    const balanceCell = node('td', 'balance');
-    balanceCell.dataset.label = 'Остаток Noxen';
-    balanceCell.append(node('span', '', item.remainingUnits === null ? '—' : formatNumber(item.remainingUnits) + ' ед.'), node('small', '', item.remainingAt ? formatDate(item.remainingAt) : 'Нет данных'));
-    row.appendChild(balanceCell);
-    const requestsCell = node('td', '', formatNumber(item.requests));
-    requestsCell.dataset.label = 'Запросы';
-    row.appendChild(requestsCell);
-    const tokensCell = node('td', '', item.confirmedTokens === null ? '—' : formatNumber(item.confirmedTokens));
-    tokensCell.dataset.label = 'Токены по usage';
-    row.appendChild(tokensCell);
-    const activityCell = node('td', '', formatDate(item.lastSeenAt));
-    activityCell.dataset.label = 'Активность';
-    row.appendChild(activityCell);
-    body.appendChild(row);
-  }
-}
-
 function usageLabel(usage) {
   if (!usage) return 'Токены: Noxen не сообщил usage';
   const prompt = usage.promptTokens === null ? '—' : formatNumber(usage.promptTokens);
@@ -187,7 +154,6 @@ async function loadChatHistory(chatId, selectedButton) {
 async function loadDashboard() {
   const dashboard = await api('/api/admin/dashboard');
   renderSummary(dashboard.totals);
-  renderKeys(dashboard.keys || []);
 }
 
 async function enterDashboard(previewAccess = false) {
