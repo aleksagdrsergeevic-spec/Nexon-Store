@@ -1962,3 +1962,25 @@ body.kb-open .chat-scroll { padding-bottom: 4px; }
   .intro-splash__content,
   .intro-splash__wordmark { animation: none; }
 }
+
+
+
+.profile-card { margin-bottom: 14px; }
+.profile-brand-copy { flex: 1 1 auto; min-width: 0; }
+.profile-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 10px;
+  white-space: nowrap;
+}
+.profile-state-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--dim); }
+.profile-state--online { border-color: rgba(110, 231, 168, 0.2); color: var(--ok); }
+.profile-state--online .profile-state-dot { background: var(--ok); box-shadow: 0 0 8px rgba(110, 231, 168, 0.55); }
+.row:disabled { cursor: wait; opacity: 0.55; }
+.profile > .section { margin-bottom: 14px; }

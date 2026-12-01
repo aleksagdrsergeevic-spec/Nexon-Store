@@ -281,7 +281,6 @@ function render() {
           },
         });
       },
-      onClearHistory: () => render(),
     }), 'profile');
   }
 }
