@@ -431,3 +431,99 @@ function startTelegramBot(token, packageService, adminUrl) {
 }
 
 module.exports = { startTelegramBot };
+
+// ---------------------------------------------------------------------------
+// Витринный бот: приветствие и кнопка запуска веб-приложения.
+// Используется отдельным токеном (TELEGRAM_WELCOME_BOT_TOKEN) и не управляет
+// пакетами. Команды принимаются от любого пользователя.
+// ---------------------------------------------------------------------------
+const WELCOME_TEXT = [
+  '⚡ Добро пожаловать в Noxen API Store!',
+  '',
+  '🤖 Все AI-агенты в одном приложении:',
+  '├ 🧠 13+ AI-моделей для любых задач',
+  '├ 💬 Умный чат с сохранением истории',
+  '├ 🖼 Анализ изображений',
+  '└ ⚡ Быстрое переключение между моделями',
+  '',
+  'Выбирай подходящую модель, общайся с ИИ и используй его возможности в одном удобном интерфейсе.',
+  '',
+  '👇 Нажми кнопку ниже, чтобы начать!',
+].join('\n');
+
+function startWelcomeBot(token, appUrl) {
+  if (typeof token !== 'string' || !token.trim()) return () => {};
+  const botToken = token.trim();
+  const appLink = String(appUrl || '').trim();
+  let stopped = false;
+  let offset = 0;
+  let lastErrorAt = 0;
+
+  async function telegram(method, payload, timeout = 15000) {
+    let response;
+    try {
+      response = await fetch('https://api.telegram.org/bot' + botToken + '/' + method, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload || {}),
+        cache: 'no-store',
+        signal: AbortSignal.timeout(timeout),
+      });
+    } catch (err) {
+      throw new Error('Telegram API request failed');
+    }
+    let result;
+    try { result = await response.json(); } catch (err) { throw new Error('Telegram API response was invalid'); }
+    if (!response.ok || !result || result.ok !== true) throw new Error('Telegram API request failed');
+    return result.result;
+  }
+
+  function launchKeyboard() {
+    if (!/^https:\/\//i.test(appLink)) return undefined;
+    return { inline_keyboard: [[{ text: '🖤 Noxen Store', web_app: { url: appLink } }]] };
+  }
+
+  async function handleMessage(message) {
+    const chatId = message.chat && message.chat.id;
+    if (!chatId) return;
+    const text = typeof message.text === 'string' ? message.text.trim() : '';
+    if (!text.startsWith('/')) return;
+    const name = (text.match(/^\/([A-Za-z0-9_]+)/) || [])[1];
+    if (!name) return;
+    if (/^(start|help|app)$/i.test(name)) {
+      await telegram('sendMessage', { chat_id: chatId, text: WELCOME_TEXT, reply_markup: launchKeyboard() });
+      return;
+    }
+    await telegram('sendMessage', { chat_id: chatId, text: 'Нажмите кнопку ниже, чтобы открыть приложение.' , reply_markup: launchKeyboard() });
+  }
+
+  async function poll() {
+    while (!stopped) {
+      try {
+        const updates = await telegram('getUpdates', {
+          offset,
+          timeout: 25,
+          allowed_updates: ['message'],
+        }, 35000);
+        if (!Array.isArray(updates)) throw new Error('Telegram updates were invalid');
+        for (const update of updates) {
+          if (stopped) break;
+          if (Number.isSafeInteger(update.update_id)) offset = update.update_id + 1;
+          try { if (update.message) await handleMessage(update.message); } catch (err) { /* never log tokens or content */ }
+        }
+      } catch (err) {
+        const now = Date.now();
+        if (now - lastErrorAt >= 60000) {
+          console.error('[noxen] Welcome bot polling is unavailable; check the token and webhook configuration.');
+          lastErrorAt = now;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5000));
+      }
+    }
+  }
+
+  void poll();
+  return () => { stopped = true; };
+}
+
+module.exports = { startTelegramBot, startWelcomeBot };
