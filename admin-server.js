@@ -6,7 +6,7 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 
 const ADMIN_COOKIE = 'noxen_admin_sid';
-const ADMIN_TTL = 8 * 60 * 60 * 1000;
+const ADMIN_TTL = 30 * 24 * 60 * 60 * 1000;
 const MAX_LOGIN_ATTEMPTS = 8;
 const LOGIN_WINDOW = 15 * 60 * 1000;
 const STALE_TURN_MS = 5 * 60 * 1000;
@@ -42,16 +42,24 @@ function initialize(directory) {
   dataFile = path.join(dataDir, 'admin-data.json');
   fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   try { fs.chmodSync(dataDir, 0o700); } catch (err) { /* VPS permissions may be managed externally */ }
+  adminSessions.clear();
 
   try {
     const loaded = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
     if (!loaded || loaded.version !== 1 || !loaded.keys || typeof loaded.keys !== 'object' || Array.isArray(loaded.keys)
       || !Array.isArray(loaded.requests)
-      || (loaded.disabledKeys !== undefined && (!loaded.disabledKeys || typeof loaded.disabledKeys !== 'object' || Array.isArray(loaded.disabledKeys)))) {
+      || (loaded.disabledKeys !== undefined && (!loaded.disabledKeys || typeof loaded.disabledKeys !== 'object' || Array.isArray(loaded.disabledKeys)))
+      || (loaded.adminSessions !== undefined && (!loaded.adminSessions || typeof loaded.adminSessions !== 'object' || Array.isArray(loaded.adminSessions)))) {
       throw new Error('Неверный формат файла данных админ-панели');
     }
     loaded.disabledKeys = loaded.disabledKeys || {};
     database = loaded;
+    const now = Date.now();
+    for (const [id, session] of Object.entries(loaded.adminSessions || {})) {
+      if (/^[a-f0-9]{64}$/.test(id) && session && Number.isSafeInteger(session.expiresAt) && session.expiresAt > now) {
+        adminSessions.set(id, { expiresAt: session.expiresAt });
+      }
+    }
   } catch (err) {
     if (err.code === 'ENOENT') database = emptyDatabase();
     else throw new Error('Не удалось загрузить данные админ-панели: ' + err.message);
@@ -60,7 +68,7 @@ function initialize(directory) {
 
 function persist() {
   if (!database || !dataFile) return Promise.resolve(false);
-  const snapshot = JSON.stringify(database);
+  const snapshot = JSON.stringify({ ...database, adminSessions: Object.fromEntries(adminSessions) });
   const task = writeQueue.then(async () => {
     await fsp.mkdir(dataDir, { recursive: true, mode: 0o700 });
     const temporary = dataFile + '.' + process.pid + '.' + crypto.randomBytes(6).toString('hex') + '.tmp';
@@ -236,6 +244,21 @@ function cookieValue(req, name) {
   return entry ? entry.slice(name.length + 1) : '';
 }
 
+function adminCookieToken(id) {
+  const signature = crypto.createHmac('sha256', adminPassword).update(id).digest('hex');
+  return id + '.' + signature;
+}
+
+function adminSessionId(req) {
+  if (!isAdminConfigured()) return '';
+  const token = cookieValue(req, ADMIN_COOKIE);
+  if (!/^[a-f0-9]{64}\.[a-f0-9]{64}$/.test(token)) return '';
+  const [id, signature] = token.split('.');
+  const expected = crypto.createHmac('sha256', adminPassword).update(id).digest();
+  const supplied = Buffer.from(signature, 'hex');
+  return crypto.timingSafeEqual(supplied, expected) ? id : '';
+}
+
 function secureRequest(req) {
   const forwarded = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
   return Boolean(req.socket.encrypted) || forwarded === 'https';
@@ -280,11 +303,14 @@ function sameOrigin(req) {
 }
 
 function adminSession(req) {
-  const id = cookieValue(req, ADMIN_COOKIE);
-  if (!/^[a-f0-9]{64}$/.test(id)) return null;
+  const id = adminSessionId(req);
+  if (!id) return null;
   const session = adminSessions.get(id);
   if (!session || session.expiresAt <= Date.now()) {
-    adminSessions.delete(id);
+    if (session) {
+      adminSessions.delete(id);
+      void persist();
+    }
     return null;
   }
   return session;
@@ -453,17 +479,29 @@ async function handle(req, res, pathname, activeKeyIds = [], revokeUserKey = nul
     try { body = await readBody(req); } catch (err) { return sendJson(res, 400, { error: { message: 'Некорректный запрос' } }); }
     if (!passwordMatches(body.password)) return sendJson(res, 401, { error: { message: 'Неверный пароль администратора.' } });
 
+    const now = Date.now();
+    for (const [sessionId, session] of adminSessions) {
+      if (session.expiresAt <= now) adminSessions.delete(sessionId);
+    }
     const id = crypto.randomBytes(32).toString('hex');
-    adminSessions.set(id, { expiresAt: Date.now() + ADMIN_TTL });
+    adminSessions.set(id, { expiresAt: now + ADMIN_TTL });
+    if (!(await persist())) {
+      adminSessions.delete(id);
+      return sendJson(res, 500, { error: { message: 'Не удалось сохранить сессию. Попробуйте ещё раз.' } });
+    }
     loginAttempts.delete(String(req.socket.remoteAddress || 'unknown'));
-    setAdminCookie(req, res, id);
+    setAdminCookie(req, res, adminCookieToken(id));
     return sendJson(res, 200, { authenticated: true });
   }
 
   if (pathname === '/api/admin/logout') {
     if (req.method !== 'POST') return sendJson(res, 405, { error: { message: 'Нужен POST' } });
     if (!sameOrigin(req)) return sendJson(res, 403, { error: { message: 'Недопустимый источник запроса' } });
-    adminSessions.delete(cookieValue(req, ADMIN_COOKIE));
+    const id = adminSessionId(req);
+    if (id) {
+      adminSessions.delete(id);
+      await persist();
+    }
     setAdminCookie(req, res, '', true);
     return sendJson(res, 200, { authenticated: false });
   }
