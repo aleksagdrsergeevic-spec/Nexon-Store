@@ -282,7 +282,11 @@ async function checkPackageActivation(automatic = false) {
   if (packageActivationInFlight) return;
   packageActivationInFlight = true;
   const button = $('checkPackageActivationButton');
+  const buttonLabel = button.textContent;
   button.disabled = true;
+  button.textContent = 'Проверяем…';
+  $('packageActivationMessage').textContent = 'Проверяем подключение на стороне Noxen…';
+  $('packageActivationMessage').classList.remove('success', 'error');
   try {
     const data = await api('/api/admin/packages/check', {
       method: 'POST',
@@ -297,10 +301,10 @@ async function checkPackageActivation(automatic = false) {
     }
     if (data.state === 'disabled') {
       stopPackagePolling();
-      setPackageActivationState('disabled');
+      setPackageActivationState('disabled', 'Noxen отклонил подключение (HTTP ' + (data.httpStatus || '403') + '). Проверьте статус активации кода у владельца.');
       return;
     }
-    setPackageActivationState('pending');
+    setPackageActivationState('pending', 'Проверка завершена: Noxen пока не подтвердил код (HTTP ' + (data.httpStatus || '401') + '). Сверьте отпечаток с кодом, который владелец активировал.');
     if (!automatic || !packagePollingDeadline) packagePollingDeadline = Date.now() + 10 * 60 * 1000;
     schedulePackagePolling();
   } catch (error) {
@@ -314,6 +318,7 @@ async function checkPackageActivation(automatic = false) {
   } finally {
     packageActivationInFlight = false;
     button.disabled = false;
+    button.textContent = buttonLabel;
   }
 }
 

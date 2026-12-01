@@ -30,13 +30,19 @@ function isAdminConfigured() {
 }
 
 function previewAdminAccess(req) {
-  try {
-    const hostname = new URL('http://' + String(req.headers.host || '')).hostname.toLowerCase();
-    return hostname.endsWith('--preview.freemilk.app')
-      && hostname.length > '--preview.freemilk.app'.length;
-  } catch (err) {
-    return false;
-  }
+  const hosts = [
+    String(req.headers['x-forwarded-host'] || '').split(',')[0].trim(),
+    String(req.headers.host || '').trim(),
+  ].filter(Boolean);
+  return hosts.some((host) => {
+    try {
+      const hostname = new URL('http://' + host).hostname.toLowerCase();
+      return hostname.endsWith('--preview.freemilk.app')
+        && hostname.length > '--preview.freemilk.app'.length;
+    } catch (err) {
+      return false;
+    }
+  });
 }
 
 function emptyNoxenPackages() {
@@ -224,8 +230,8 @@ async function requestPackages(url, { force = false, cacheSeconds = 60, parseJso
 async function checkPackagesActivation({ force = false } = {}) {
   await ensurePackagesToken();
   const result = await requestPackages(PACKAGES_API + '?page=1&limit=1', { force, cacheSeconds: 30, parseJson: false });
-  if (result.status === 200) return { state: 'active' };
-  if (result.status === 401 || result.status === 403) return { state: result.state };
+  if (result.status === 200) return { state: 'active', httpStatus: result.status };
+  if (result.status === 401 || result.status === 403) return { state: result.state, httpStatus: result.status };
   if (result.status === 429) throw result.error;
   return { state: 'active' };
 }
@@ -474,7 +480,18 @@ async function readBody(req) {
 function sameOrigin(req) {
   const origin = req.headers.origin;
   if (!origin) return true;
-  try { return new URL(origin).host === String(req.headers.host || '').toLowerCase(); } catch (err) { return false; }
+  try {
+    const source = new URL(origin);
+    if (source.protocol !== 'http:' && source.protocol !== 'https:') return false;
+    const hosts = [
+      String(req.headers.host || '').trim().toLowerCase(),
+      String(req.headers['x-forwarded-host'] || '').split(',')[0].trim().toLowerCase(),
+    ].filter(Boolean);
+    if (hosts.includes(source.host)) return true;
+    return String(req.headers['sec-fetch-site'] || '').trim().toLowerCase() === 'same-origin';
+  } catch (err) {
+    return false;
+  }
 }
 
 function adminSession(req) {
