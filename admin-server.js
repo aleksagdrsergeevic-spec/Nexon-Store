@@ -375,9 +375,11 @@ function summarizeKey(keyIdValue, activeKeyIds) {
   let requests = 0;
   let tokenizedRequests = 0;
   let totalTokens = 0;
+  const models = new Set();
   for (const request of database.requests) {
     if (request.keyId !== keyIdValue) continue;
     requests += 1;
+    if (request.model) models.add(request.model);
     if (request.usage && request.usage.totalTokens !== null) {
       tokenizedRequests += 1;
       totalTokens += request.usage.totalTokens;
@@ -395,6 +397,7 @@ function summarizeKey(keyIdValue, activeKeyIds) {
     requests,
     confirmedTokens: tokenizedRequests ? totalTokens : null,
     tokenizedRequests,
+    models: Array.from(models),
   };
 }
 
@@ -408,14 +411,26 @@ function summarizeChats(keyIdValue) {
         chatId: request.chatId,
         title: '',
         requests: 0,
+        firstActivityAt: request.createdAt,
         lastActivityAt: 0,
+        lastRequestAt: 0,
+        lastStatus: '',
+        models: new Set(),
         confirmedTokens: 0,
         tokenizedRequests: 0,
       };
       chats.set(request.chatId, chat);
     }
     chat.requests += 1;
+    chat.firstActivityAt = Math.min(chat.firstActivityAt, request.createdAt);
     chat.lastActivityAt = Math.max(chat.lastActivityAt, request.completedAt || request.createdAt);
+    if (request.model) chat.models.add(request.model);
+    if (request.createdAt >= chat.lastRequestAt) {
+      chat.lastRequestAt = request.createdAt;
+      chat.lastStatus = request.status === 'running' && Date.now() - request.createdAt > STALE_TURN_MS
+        ? 'incomplete'
+        : request.status;
+    }
     if (!chat.title && request.userMessage) chat.title = request.userMessage.slice(0, 120);
     if (request.usage && request.usage.totalTokens !== null) {
       chat.confirmedTokens += request.usage.totalTokens;
@@ -423,7 +438,11 @@ function summarizeChats(keyIdValue) {
     }
   }
   return Array.from(chats.values())
-    .map((chat) => ({ ...chat, confirmedTokens: chat.tokenizedRequests ? chat.confirmedTokens : null }))
+    .map((chat) => ({
+      ...chat,
+      models: Array.from(chat.models),
+      confirmedTokens: chat.tokenizedRequests ? chat.confirmedTokens : null,
+    }))
     .sort((a, b) => b.lastActivityAt - a.lastActivityAt);
 }
 

@@ -44,16 +44,16 @@ async function api(url, options = {}) {
 
 function renderSummary(totals) {
   const cards = [
-    ['Ключи в истории', totals.keys, 'Отображаются только маскированные ключи'],
-    ['Активные ключи', totals.activeKeys, 'Сессии текущего процесса'],
-    ['Запросы к моделям', totals.requests, 'Сохранено на VPS'],
-    ['Токены по usage', totals.confirmedTokens, totals.tokenizedRequests + ' запросов с точными данными'],
+    ['Ключи', totals.keys],
+    ['Активны сейчас', totals.activeKeys],
+    ['Запросы', totals.requests],
+    ['Токены по usage', totals.confirmedTokens],
   ];
   const target = $('summary');
   target.replaceChildren();
-  for (const [label, value, sub] of cards) {
+  for (const [label, value] of cards) {
     const card = node('div', 'metric');
-    card.append(node('div', 'metric-label', label), node('div', 'metric-value', formatNumber(value)), node('div', 'metric-sub', sub));
+    card.append(node('div', 'metric-label', label), node('div', 'metric-value', formatNumber(value)));
     target.appendChild(card);
   }
 }
@@ -65,19 +65,28 @@ function renderKeys(keys) {
   for (const item of keys) {
     const row = document.createElement('tr');
     const keyCell = document.createElement('td');
+    keyCell.dataset.label = 'Ключ';
     keyCell.append(node('span', 'key-label', item.maskedKey), node('span', 'fingerprint', item.fingerprint));
     row.appendChild(keyCell);
 
-    const stateCell = document.createElement('td');
-    stateCell.appendChild(node('span', 'state' + (item.active ? ' active' : ''), item.active ? 'Активен' : 'Не в сессии'));
+    const stateCell = node('td');
+    stateCell.dataset.label = 'Сессия';
+    stateCell.appendChild(node('span', 'state' + (item.active ? ' active' : ''), item.active ? 'Активна' : 'Неактивна'));
     row.appendChild(stateCell);
 
     const balanceCell = node('td', 'balance');
-    balanceCell.append(node('span', '', item.remainingUnits === null ? '—' : formatNumber(item.remainingUnits) + ' ед.'), node('small', '', item.remainingAt ? 'Noxen · ' + formatDate(item.remainingAt) : 'Нет данных Noxen'));
+    balanceCell.dataset.label = 'Остаток Noxen';
+    balanceCell.append(node('span', '', item.remainingUnits === null ? '—' : formatNumber(item.remainingUnits) + ' ед.'), node('small', '', item.remainingAt ? formatDate(item.remainingAt) : 'Нет данных'));
     row.appendChild(balanceCell);
-    row.appendChild(node('td', '', formatNumber(item.requests)));
-    row.appendChild(node('td', '', item.confirmedTokens === null ? '—' : formatNumber(item.confirmedTokens)));
-    row.appendChild(node('td', '', formatDate(item.lastSeenAt)));
+    const requestsCell = node('td', '', formatNumber(item.requests));
+    requestsCell.dataset.label = 'Запросы';
+    row.appendChild(requestsCell);
+    const tokensCell = node('td', '', item.confirmedTokens === null ? '—' : formatNumber(item.confirmedTokens));
+    tokensCell.dataset.label = 'Токены по usage';
+    row.appendChild(tokensCell);
+    const activityCell = node('td', '', formatDate(item.lastSeenAt));
+    activityCell.dataset.label = 'Активность';
+    row.appendChild(activityCell);
     body.appendChild(row);
   }
 }
@@ -115,6 +124,9 @@ function renderKeySearch(data) {
     ['Запросы', formatNumber(key.requests)],
     ['Чаты', formatNumber(chats.length)],
     ['Токены по usage', key.confirmedTokens === null ? '—' : formatNumber(key.confirmedTokens)],
+    ['Запросы с usage', formatNumber(key.tokenizedRequests)],
+    ['Модели', key.models && key.models.length ? key.models.join(', ') : '—'],
+    ['Остаток обновлён', formatDate(key.remainingAt)],
     ['Первое подключение', formatDate(key.firstSeenAt)],
     ['Последняя активность', formatDate(key.lastSeenAt)],
   ];
@@ -133,7 +145,8 @@ function renderKeySearch(data) {
     button.type = 'button';
     button.append(
       node('span', 'chat-choice-title', chat.title || 'Чат ' + chat.chatId),
-      node('span', 'chat-choice-meta', formatNumber(chat.requests) + ' запросов · ' + (chat.confirmedTokens === null ? 'токены не сообщены' : formatNumber(chat.confirmedTokens) + ' токенов') + ' · ' + formatDate(chat.lastActivityAt)),
+      node('span', 'chat-choice-meta', chat.chatId + ' · ' + formatNumber(chat.requests) + ' запросов · ' + (chat.confirmedTokens === null ? 'токены не сообщены' : formatNumber(chat.confirmedTokens) + ' токенов')),
+      node('span', 'chat-choice-meta', ((chat.models || []).join(', ') || 'Модель не указана') + ' · ' + turnStatusLabel(chat.lastStatus) + ' · ' + formatDate(chat.firstActivityAt) + ' — ' + formatDate(chat.lastActivityAt)),
     );
     button.addEventListener('click', () => loadChatHistory(chat.chatId, button));
     list.appendChild(button);
@@ -222,7 +235,7 @@ $('keySearchForm').addEventListener('submit', async (event) => {
     });
     renderKeySearch(data);
     $('keySearchInput').value = '';
-    $('keySearchMessage').textContent = 'Ключ найден. Полный ключ не сохраняется.';
+    $('keySearchMessage').textContent = 'Ключ найден';
   } catch (error) {
     $('keySearchMessage').textContent = error.message;
   } finally {

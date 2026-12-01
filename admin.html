@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#08080d">
-<title>Noxen Admin — админ-панель</title>
+<title>Noxen Admin</title>
 <link rel="stylesheet" href="/admin.css">
 </head>
 <body>
@@ -12,16 +12,13 @@
   <header class="topbar">
     <a class="brand" href="/" aria-label="Noxen Admin"><span class="brand-mark">N</span><span>NOXEN <small>ADMIN</small></span></a>
     <div class="top-actions">
-      <span class="header-label">Админ-панель</span>
       <button class="button quiet hidden" id="refreshButton" type="button">Обновить</button>
       <button class="button quiet hidden" id="logoutButton" type="button">Выйти</button>
     </div>
   </header>
 
   <section class="panel login-panel" id="loginView">
-    <p class="eyebrow">Доступ владельца</p>
-    <h1>Вход в админ-панель</h1>
-    <p class="muted">Введите ADMIN_PASSWORD, заданный в конфигурации сервера на VPS.</p>
+    <h1>Noxen Admin</h1>
     <div class="notice hidden" id="setupNotice">Админ-панель отключена. Задайте ADMIN_PASSWORD на сервере и перезапустите приложение.</div>
     <div class="notice hidden" id="previewNotice">Тестовый режим: пароль отключён только на preview-ссылке. Любой, у кого есть эта ссылка, может просматривать данные админ-панели.</div>
     <form id="loginForm">
@@ -30,32 +27,15 @@
       <button class="button primary full" id="loginButton" type="submit">Войти</button>
       <p class="message" id="loginMessage" role="status"></p>
     </form>
-    <p class="hint">Используйте уникальный пароль длиной от 16 символов и открывайте страницу только по HTTPS.</p>
   </section>
 
   <section class="dashboard hidden" id="dashboard">
-    <div class="page-heading">
-      <div><p class="eyebrow">Серверная аналитика</p><h1>Обзор</h1><p class="muted">В аналитике видны только маски и отпечатки ключей. Подключение пользователей сохраняется в зашифрованном виде на сервере.</p></div>
-    </div>
     <div class="summary-grid" id="summary"></div>
 
-    <section class="panel section-panel">
-      <div class="section-heading"><div><p class="eyebrow">Ключи, подключавшиеся к сайту</p><h2>Подключения и остатки</h2></div></div>
-      <p class="section-note">Панель отслеживает только ключи, использованные в этом приложении. Остаток — последнее фактическое значение Noxen в единицах, не токенах. Токены учитываются только когда Noxen присылает точный usage.</p>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Ключ</th><th>Состояние</th><th>Остаток Noxen</th><th>Запросы</th><th>Токены по usage</th><th>Последняя активность</th></tr></thead>
-          <tbody id="keyBody"></tbody>
-        </table>
-      </div>
-      <p class="empty hidden" id="emptyKeys">Подключённых ключей пока нет.</p>
-    </section>
-
-    <section class="panel section-panel">
-      <div class="section-heading"><div><p class="eyebrow">Поиск по ключу</p><h2>Ключ и его чаты</h2></div></div>
-      <p class="section-note">Введите полный ключ, который подключался к этому сайту. Он используется только для поиска и не добавляется в журнал; сохранённая копия подключения хранится на сервере только в зашифрованном виде.</p>
+    <section class="panel section-panel search-panel">
+      <div class="section-heading"><h2>Найти ключ</h2></div>
       <form class="key-search-form" id="keySearchForm">
-        <label for="keySearchInput">API-ключ Noxen</label>
+        <label for="keySearchInput">Полный API-ключ</label>
         <div class="key-search-controls">
           <input id="keySearchInput" name="apiKey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required>
           <button class="button primary" id="keySearchButton" type="submit">Найти</button>
@@ -66,9 +46,9 @@
         <div class="key-detail-grid" id="keyDetails"></div>
         <div class="chat-review-grid">
           <section class="chat-list-panel">
-            <h3>Чаты ключа</h3>
+            <h3>Чаты</h3>
             <div class="chat-result-list" id="keyChatList"></div>
-            <p class="empty hidden" id="emptyKeyChats">У этого ключа пока нет сохранённых чатов.</p>
+            <p class="empty hidden" id="emptyKeyChats">Чатов нет</p>
           </section>
           <section class="chat-transcript-panel hidden" id="chatTranscript">
             <h3 id="chatTranscriptTitle">История чата</h3>
@@ -79,7 +59,16 @@
       </div>
     </section>
 
-    <p class="footer-note">Полный API-ключ хранится только в зашифрованном виде для восстановления подключения; в аналитике показываются маска и отпечаток. Текстовые запросы и ответы доступны администратору и находятся в файле данных сервера.</p>
+    <section class="panel section-panel">
+      <div class="section-heading"><h2>Ключи</h2></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Ключ</th><th>Сессия</th><th>Остаток Noxen</th><th>Запросы</th><th>Токены по usage</th><th>Активность</th></tr></thead>
+          <tbody id="keyBody"></tbody>
+        </table>
+      </div>
+      <p class="empty hidden" id="emptyKeys">Ключей пока нет</p>
+    </section>
   </section>
 </main>
 <script src="/admin.js" defer></script>
