@@ -32,10 +32,64 @@
   <section class="dashboard hidden" id="dashboard">
     <div class="summary-grid" id="summary"></div>
 
-    <section class="panel section-panel packages-panel">
-      <div class="section-heading"><h2>Пакеты Noxen</h2></div>
-      <p class="section-note">Подключение, активация и управление пакетами доступны в Telegram-боте. Доступ ограничен разрешёнными администраторами.</p>
-      <a class="button primary button-link" href="https://t.me/noxenadminapipanelbot" target="_blank" rel="noopener noreferrer">Открыть Telegram-бота</a>
+    <section class="panel section-panel packages-panel" id="packagesPanel">
+      <div class="section-heading">
+        <h2>Пакеты Noxen</h2>
+        <button class="button quiet" id="packagesRefreshButton" type="button">Обновить</button>
+      </div>
+      <p class="section-note">Подключение и управление пакетами прямо в админ-панели.</p>
+      <section class="package-activation" aria-labelledby="packageActivationTitle">
+        <h3 id="packageActivationTitle">Подключение</h3>
+        <p class="package-message" id="packageActivationMessage" role="status" aria-live="polite">Загрузка кода…</p>
+        <label for="packageCode">Код для активации (SHA-256)</label>
+        <div class="package-code-row">
+          <code id="packageCode">—</code>
+          <button class="button" id="copyPackageCodeButton" type="button" disabled>Скопировать код</button>
+        </div>
+        <p class="package-message" id="packageCodeMessage" role="status" aria-live="polite"></p>
+        <button class="button primary" id="checkPackageActivationButton" type="button">Проверить подключение</button>
+      </section>
+      <section class="packages-manager hidden" id="packagesManager">
+        <div class="package-toolbar">
+          <form class="package-search-form" id="packageSearchForm">
+            <label for="packageSearchInput">Поиск пакета по ID</label>
+            <div class="package-search-controls">
+              <input id="packageSearchInput" name="packageId" type="search" placeholder="pkg_…" autocomplete="off" autocapitalize="off" spellcheck="false">
+              <button class="button primary" id="packageSearchButton" type="submit">Найти</button>
+            </div>
+          </form>
+          <div class="package-filter">
+            <label for="packageStatusFilter">Фильтр по статусу</label>
+            <select id="packageStatusFilter">
+              <option value="">Все статусы</option>
+            </select>
+          </div>
+        </div>
+        <p class="package-message" id="packagesMessage" role="status" aria-live="polite"></p>
+        <div id="packageListView">
+          <div class="table-wrap" id="packagesTableWrap">
+            <table>
+              <thead><tr><th>ID</th><th>Площадка</th><th>Статус</th><th>Остаток</th></tr></thead>
+              <tbody id="packagesTableBody"></tbody>
+            </table>
+          </div>
+          <p class="empty hidden" id="emptyPackages">Пакетов нет</p>
+          <div class="package-pagination">
+            <button class="button" id="previousPackagesPage" type="button">Назад</button>
+            <span id="packagesPageLabel"></span>
+            <button class="button" id="nextPackagesPage" type="button">Вперёд</button>
+          </div>
+        </div>
+        <section class="package-details hidden" id="packageDetailsView">
+          <p class="package-message" id="packageDetailMessage" role="status" aria-live="polite"></p>
+          <div class="package-details-heading">
+            <h3 id="packageDetailsTitle">Карточка пакета</h3>
+            <button class="button" id="backToPackagesButton" type="button">К списку</button>
+          </div>
+          <div class="key-detail-grid" id="packageDetailsGrid"></div>
+          <button class="button" id="refreshPackageDetailsButton" type="button">Обновить карточку</button>
+        </section>
+      </section>
     </section>
 
     <section class="panel section-panel search-panel">

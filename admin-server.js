@@ -681,8 +681,11 @@ async function handle(req, res, pathname, activeKeyIds = [], revokeUserKey = nul
     return sendJson(res, 200, { authenticated: false });
   }
 
-  const getRoutes = ['/api/admin/dashboard'];
-  const postRoutes = ['/api/admin/key-search', '/api/admin/chat-history', '/api/admin/key-status'];
+  const getRoutes = ['/api/admin/dashboard', '/api/admin/packages/code'];
+  const postRoutes = [
+    '/api/admin/key-search', '/api/admin/chat-history', '/api/admin/key-status',
+    '/api/admin/packages/check', '/api/admin/packages/list', '/api/admin/packages/item',
+  ];
   if (!getRoutes.includes(pathname) && !postRoutes.includes(pathname)) {
     return sendJson(res, 404, { error: { message: 'Неизвестный маршрут админ-панели' } });
   }
@@ -692,6 +695,62 @@ async function handle(req, res, pathname, activeKeyIds = [], revokeUserKey = nul
   const previewAccess = previewAdminAccess(req);
   if (!isAdminConfigured() && !previewAccess) return sendJson(res, 503, { error: { message: 'Админ-панель требует ADMIN_PASSWORD длиной не менее 16 символов на сервере VPS.' } });
   if (!previewAccess && !adminSession(req)) return sendJson(res, 401, { error: { message: 'Войдите в админ-панель.' } });
+
+  const packageFailure = (error) => {
+    if (error && (error.code === 'pending' || error.code === 'disabled')) {
+      return sendJson(res, 200, { state: error.code });
+    }
+    if (error && error.code === 'rate_limited') {
+      return sendJson(res, 429, { error: { message: error.message }, retryAfterMs: error.retryAfterMs || 30000 });
+    }
+    return sendJson(res, 502, { error: { message: error && error.message || 'Не удалось получить данные пакетов Noxen.' } });
+  };
+
+  if (pathname === '/api/admin/packages/code') {
+    try {
+      return sendJson(res, 200, { code: await ensurePackagesCode() });
+    } catch (error) {
+      return sendJson(res, 500, { error: { message: error.message || 'Не удалось получить код активации.' } });
+    }
+  }
+
+  if (pathname === '/api/admin/packages/check' || pathname === '/api/admin/packages/list' || pathname === '/api/admin/packages/item') {
+    let body;
+    try { body = await readBody(req); } catch (err) { return sendJson(res, 400, { error: { message: 'Некорректный запрос' } }); }
+
+    if (pathname === '/api/admin/packages/check') {
+      try {
+        return sendJson(res, 200, await checkPackagesActivation({ force: body.force !== false }));
+      } catch (error) {
+        return packageFailure(error);
+      }
+    }
+
+    if (pathname === '/api/admin/packages/list') {
+      const page = body.page === undefined ? 1 : body.page;
+      const status = typeof body.status === 'string' ? body.status.trim() : '';
+      if (!Number.isSafeInteger(page) || page < 1 || status.length > 80) {
+        return sendJson(res, 400, { error: { message: 'Некорректные параметры списка пакетов.' } });
+      }
+      try {
+        const result = await listPackages({ page, status, force: body.force === true });
+        return sendJson(res, 200, { state: 'active', ...result });
+      } catch (error) {
+        return packageFailure(error);
+      }
+    }
+
+    const id = typeof body.id === 'string' ? body.id.trim() : '';
+    if (!/^pkg_[A-Za-z0-9_-]{1,120}$/.test(id)) {
+      return sendJson(res, 400, { error: { message: 'Введите корректный ID пакета формата pkg_…' } });
+    }
+    try {
+      const item = await findPackage(id, { force: body.force === true });
+      return sendJson(res, 200, { state: 'active', item });
+    } catch (error) {
+      return packageFailure(error);
+    }
+  }
 
   if (pathname === '/api/admin/key-status') {
     let body;
