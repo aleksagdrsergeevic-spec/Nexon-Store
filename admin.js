@@ -18,7 +18,7 @@ let supportAdminTyping = false;
 let supportSelectedId = '';
 let supportChatRequest = 0;
 let supportListInFlight = false;
-let adminTab = 'overview';
+const supportOnlyPage = location.pathname.replace(/\/+$/, '') === '/adminsupport';
 
 function formatNumber(value) {
   return value === null || value === undefined ? '—' : Number(value).toLocaleString('ru-RU');
@@ -57,7 +57,9 @@ function showLogin(message = '') {
 function showDashboard(previewAccess = false) {
   $('loginView').classList.add('hidden');
   $('dashboard').classList.remove('hidden');
-  setAdminTab('overview');
+  document.querySelector('.admin-tabs').classList.add('hidden');
+  $('overviewPanel').classList.toggle('hidden', supportOnlyPage);
+  $('supportPanel').classList.toggle('hidden', !supportOnlyPage);
   $('logoutButton').classList.toggle('hidden', previewAccess);
   $('refreshButton').classList.remove('hidden');
 }
@@ -193,16 +195,6 @@ async function loadDashboard() {
   renderSummary(dashboard.totals);
 }
 
-function setAdminTab(tab) {
-  adminTab = tab === 'support' ? 'support' : 'overview';
-  $('overviewPanel').classList.toggle('hidden', adminTab !== 'overview');
-  $('supportPanel').classList.toggle('hidden', adminTab !== 'support');
-  $('overviewTabButton').classList.toggle('is-active', adminTab === 'overview');
-  $('supportTabButton').classList.toggle('is-active', adminTab === 'support');
-  $('overviewTabButton').setAttribute('aria-pressed', String(adminTab === 'overview'));
-  $('supportTabButton').setAttribute('aria-pressed', String(adminTab === 'support'));
-  if (adminTab === 'support') void loadSupportList(true);
-}
 
 function renderSupportMessages(messages, forceBottom = false) {
   const target = $('supportAdminMessages');
@@ -373,10 +365,11 @@ function startSupportPolling() {
     const active = document.visibilityState !== 'hidden';
     void updateAdminSupportPresence(active && supportAdminTyping, active);
   }, 10000);
+  if (!supportOnlyPage) return;
   supportPollTimer = window.setInterval(() => {
     if (document.visibilityState === 'hidden') return;
     void loadSupportList(true);
-    if (adminTab === 'support' && supportSelectedId) void loadSupportChat(supportSelectedId);
+    if (supportSelectedId) void loadSupportChat(supportSelectedId);
   }, 10000);
 }
 
@@ -404,14 +397,14 @@ async function enterDashboard(previewAccess = false) {
   showDashboard(previewAccess);
   startSupportPolling();
   try {
+    if (supportOnlyPage) {
+      const chats = await loadSupportList(true);
+      const linkedChatId = supportChatIdFromHash();
+      if (linkedChatId && chats.some((chat) => chat.chatId === linkedChatId)) selectSupportChat(linkedChatId);
+      return;
+    }
     await loadDashboard();
     await initializePackageManager();
-    const chats = await loadSupportList(true);
-    const linkedChatId = supportChatIdFromHash();
-    if (linkedChatId) {
-      setAdminTab('support');
-      if (chats.some((chat) => chat.chatId === linkedChatId)) selectSupportChat(linkedChatId);
-    }
   } catch (error) {
     if (error.status === 401) return showLogin('Сессия завершилась. Войдите снова.');
     $('keySearchMessage').textContent = error.message;
@@ -741,8 +734,6 @@ $('nextPackagesPage').addEventListener('click', () => {
 $('backToPackagesButton').addEventListener('click', showPackageListView);
 $('refreshPackageDetailsButton').addEventListener('click', () => loadPackageDetails(packageCurrentId, true));
 
-$('overviewTabButton').addEventListener('click', () => setAdminTab('overview'));
-$('supportTabButton').addEventListener('click', () => setAdminTab('support'));
 $('supportRefreshButton').addEventListener('click', () => {
   void loadSupportList(false);
   if (supportSelectedId) void loadSupportChat(supportSelectedId);
@@ -827,7 +818,7 @@ $('loginForm').addEventListener('submit', async (event) => {
   button.disabled = true;
   showLogin();
   try {
-    await api('/api/admin/login', {
+    await api('/api/admin/login' + (supportOnlyPage ? '?scope=support' : ''), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ password: $('password').value }),
@@ -892,13 +883,16 @@ $('keyStatusButton').addEventListener('click', async () => {
 });
 
 $('refreshButton').addEventListener('click', () => {
+  if (supportOnlyPage) {
+    void loadSupportList(false);
+    if (supportSelectedId) void loadSupportChat(supportSelectedId);
+    return;
+  }
   loadDashboard().catch((error) => {
     if (error.status === 401) showLogin('Сессия завершилась. Войдите снова.');
     else $('keySearchMessage').textContent = error.message;
   });
   void checkPackageActivation(false);
-  void loadSupportList(true);
-  if (supportSelectedId) void loadSupportChat(supportSelectedId);
 });
 
 $('logoutButton').addEventListener('click', async () => {
@@ -908,7 +902,7 @@ $('logoutButton').addEventListener('click', async () => {
 
 (async () => {
   try {
-    const data = await api('/api/admin/session');
+    const data = await api('/api/admin/session' + (supportOnlyPage ? '?scope=support' : ''));
     $('setupNotice').classList.toggle('hidden', data.configured);
     $('previewNotice').classList.toggle('hidden', !data.previewAccess);
     $('loginForm').classList.toggle('hidden', !data.configured || data.previewAccess);

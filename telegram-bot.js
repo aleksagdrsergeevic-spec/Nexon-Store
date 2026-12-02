@@ -70,7 +70,7 @@ function adminPanelUrl(value) {
   try {
     const url = new URL(String(value || '').trim());
     if (url.protocol !== 'https:' || url.username || url.password) return '';
-    return url.origin + '/admin';
+    return url.origin + '/adminsupport';
   } catch (err) {
     return '';
   }
@@ -105,9 +105,10 @@ function startTelegramBot(token, packageService, adminUrl) {
     return result.result;
   }
 
-  async function sendMessage(chatId, text, replyMarkup) {
+  async function sendMessage(chatId, text, replyMarkup, parseMode) {
     const payload = { chat_id: chatId, text };
     if (replyMarkup) payload.reply_markup = replyMarkup;
+    if (parseMode) payload.parse_mode = parseMode;
     return telegram('sendMessage', payload);
   }
 
@@ -136,22 +137,34 @@ function startTelegramBot(token, packageService, adminUrl) {
 
   function panelKeyboard() {
     if (!panelUrl) return undefined;
-    return { inline_keyboard: [[{ text: 'Открыть админ-панель', web_app: { url: panelUrl } }]] };
+    return { inline_keyboard: [[{ text: '🛡️ Support', web_app: { url: panelUrl } }]] };
+  }
+
+  function escapeHtml(value) {
+    return String(value || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
   }
 
   async function notifySupport(event) {
     if (!panelUrl || !event || !/^support_[a-f0-9]{24}$/.test(String(event.chatId || ''))) return;
     const chatUrl = panelUrl + '#support/' + event.chatId;
     const ticket = Number.isSafeInteger(event.ticketNumber) ? 'Ticket#' + event.ticketNumber : 'Обращение в поддержку';
-    const title = String(event.title || ticket).replace(/[\x00-\x1f\x7f]+/g, ' ').slice(0, 100);
-    const message = event.kind === 'message'
-      ? String(event.message || '').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, ' ').slice(0, 3000)
-      : 'Пользователь открыл чат поддержки.';
-    const text = (event.kind === 'message' ? 'Новое сообщение пользователя' : 'Новое обращение в поддержку')
-      + '\n' + ticket + ' · ' + title + '\n\n' + message;
+    const title = String(event.title || ticket).replace(/[\x00-\x1f\x7f]+/g, ' ').slice(0, 80);
+    const message = String(event.message || '')
+      .replace(/\r/g, '')
+      .replace(/[\x00-\x09\x0b\x0c\x0e-\x1f\x7f]/g, ' ')
+      .slice(0, 700);
+    const safeTitle = escapeHtml(title);
+    const safeMessage = escapeHtml(message);
+    const text = event.kind === 'opened'
+      ? 'Новое обращение в поддержку.\n<b>' + safeTitle + '</b>\n\n' + safeMessage
+      : 'Новое сообщение от <b>' + safeTitle + '</b>.\n\n' + safeMessage;
     const replyMarkup = { inline_keyboard: [[{ text: 'Открыть чат', web_app: { url: chatUrl } }]] };
     await Promise.all([...ALLOWED_ADMINS].map(async (adminId) => {
-      try { await sendMessage(adminId, text, replyMarkup); } catch (err) { /* admins must start the bot before receiving messages */ }
+      try { await sendMessage(adminId, text, replyMarkup, 'HTML'); } catch (err) { /* admins must start the bot before receiving messages */ }
     }));
   }
 
@@ -478,7 +491,7 @@ const WELCOME_TEXT = [
   '',
   'Выбирай подходящую модель, общайся с ИИ и используй его возможности в одном удобном интерфейсе.',
   '',
-  '👇 Нажми кнопку ниже, чтобы начать!',
+  '👇 Выбери нужную кнопку ниже.',
 ].join('\n');
 
 function startWelcomeBot(token, appUrl) {
@@ -509,8 +522,19 @@ function startWelcomeBot(token, appUrl) {
   }
 
   function launchKeyboard() {
-    if (!/^https:\/\//i.test(appLink)) return undefined;
-    return { inline_keyboard: [[{ text: '🖤 Noxen Store', web_app: { url: appLink } }]] };
+    let appUrl;
+    try {
+      appUrl = new URL(appLink);
+      if (appUrl.protocol !== 'https:' || appUrl.username || appUrl.password) return undefined;
+    } catch (err) {
+      return undefined;
+    }
+    return {
+      inline_keyboard: [
+        [{ text: '🖤 Noxen Store', web_app: { url: appUrl.href } }],
+        [{ text: '📞 Поддержка', web_app: { url: appUrl.origin + '/support' } }],
+      ],
+    };
   }
 
   async function handleMessage(message) {

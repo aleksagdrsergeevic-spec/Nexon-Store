@@ -5,7 +5,7 @@ import { icon } from '../icons.js';
 import { store } from '../store.js';
 import { modelState } from '../models.js';
 
-export function homeScreen({ status, onStart, onOpenProfile, onSupport }) {
+export function homeScreen({ status, onStart, onOpenProfile }) {
   const view = el('section', { class: 'view' });
   const scroll = el('div', { class: 'home' });
 
@@ -60,29 +60,11 @@ export function homeScreen({ status, onStart, onOpenProfile, onSupport }) {
     button.addEventListener('click', onClick);
     return button;
   };
-  const tileLink = (iconName, title, sub, href) => {
-    const link = el('a', {
-      class: 'tile tile-link',
-      href,
-      target: '_blank',
-      rel: 'noopener noreferrer',
-    });
-    tileContent(link, iconName, title, sub);
-    return link;
-  };
-  const supportTile = el('button', { class: 'tile', type: 'button' });
-  tileContent(supportTile, 'mail-in', 'Поддержка', 'Открыть чат поддержки');
-  supportTile.addEventListener('click', onSupport);
-
   const chatColumn = el('div', { class: 'tile-column' });
-  chatColumn.append(
-    tile('message', 'Чат', 'Начать диалог', () => onStart('chat')),
-    tileLink('coin', 'Купить токены', 'Открыть FunPay', 'https://funpay.com/users/22204592/'),
-  );
+  chatColumn.append(tile('message', 'Чат', 'Начать диалог', () => onStart('chat')));
   const imageColumn = el('div', { class: 'tile-column' });
   imageColumn.append(
     tile('image', 'Картинка', 'Разбор изображений', () => onStart('image')),
-    supportTile,
   );
   tiles.append(chatColumn, imageColumn);
   scroll.appendChild(tiles);

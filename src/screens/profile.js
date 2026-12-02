@@ -7,11 +7,14 @@ import { modelState } from '../models.js';
 import { openConnectionSheet } from '../dialogs.js';
 import { usageState, refreshUsage, subscribeUsage } from '../usage.js';
 
-function row({ iconName, title, sub, value, onClick, danger, right }) {
-  // Без обработчика это не кнопка, а строка с данными — не притворяемся кнопкой.
+function row({ iconName, title, sub, value, onClick, href, danger, right }) {
+  // Без действия это строка с данными; внешние переходы остаются ссылками.
   const node = onClick
     ? el('button', { class: 'row' + (danger ? ' row--danger' : ''), type: 'button' })
-    : el('div', { class: 'row' + (danger ? ' row--danger' : '') });
+    : href
+      ? el('a', { class: 'row' + (danger ? ' row--danger' : ''), href, target: '_blank', rel: 'noopener noreferrer' })
+      : el('div', { class: 'row' + (danger ? ' row--danger' : '') });
+  if (href) node.style.textDecoration = 'none';
   const iconWrap = el('span', { class: 'row-icon' });
   iconWrap.innerHTML = icon(iconName, 17);
   node.append(iconWrap, el('div', { class: 'row-main' }, [
@@ -113,7 +116,13 @@ export function profileScreen({ status, onReloadStatus, onPickModel }) {
       toast(usageState.available ? 'Баланс Noxen обновлён' : 'Баланс недоступен', usageState.available ? 'success' : 'error');
     },
   });
-  balanceCard.append(balanceRow, refreshBalanceRow);
+  const buyTokensRow = row({
+    iconName: 'coin',
+    title: 'Купить токены',
+    sub: 'Открыть FunPay',
+    href: 'https://funpay.com/users/22204592/',
+  });
+  balanceCard.append(balanceRow, refreshBalanceRow, buyTokensRow);
   balanceSection.appendChild(balanceCard);
   body.appendChild(balanceSection);
 

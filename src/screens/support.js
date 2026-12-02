@@ -122,7 +122,7 @@ export function supportScreen({ onBack }) {
     const result = await fetchSupportChat();
     if (stopped) return;
     conversation = result.chat;
-    chatTitle.textContent = conversation.title || 'Ticket#' + conversation.ticketNumber;
+    chatTitle.textContent = conversation.title || (conversation.ticketNumber ? 'Ticket#' + conversation.ticketNumber : 'Поддержка NOXEN');
     updatePresence(result.support || { online: false, typing: false });
     if (initial && !conversation.messages.length && !input.value) input.value = INITIAL_MESSAGE;
     renderMessages(conversation.messages || [], initial);
@@ -148,6 +148,7 @@ export function supportScreen({ onBack }) {
       const result = await sendSupportMessage(message);
       if (stopped) return;
       conversation = result.chat;
+      chatTitle.textContent = conversation.title || (conversation.ticketNumber ? 'Ticket#' + conversation.ticketNumber : 'Поддержка NOXEN');
       input.value = '';
       renderMessages(conversation.messages || [], true);
     } catch (err) {

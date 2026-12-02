@@ -13,7 +13,6 @@ import { modelsScreen } from './screens/models.js';
 import { createScreen } from './screens/create.js';
 import { historyScreen } from './screens/history.js';
 import { profileScreen } from './screens/profile.js';
-import { supportScreen } from './screens/support.js';
 import { openHistoryDrawer } from './dialogs.js';
 import { openModelSheet } from './components/model-selector.js';
 
@@ -33,7 +32,7 @@ function parseHash() {
   const raw = (location.hash || '#/home').replace(/^#\/?/, '');
   const [name, param] = raw.split('/');
   if (name === 'chat' && param) return { name: 'chat', chatId: decodeURIComponent(param) };
-  if (['home', 'ideas', 'create', 'history', 'profile', 'support'].includes(name)) return { name, chatId: null };
+  if (['home', 'ideas', 'create', 'history', 'profile'].includes(name)) return { name, chatId: null };
   return { name: 'home', chatId: null };
 }
 
@@ -226,7 +225,6 @@ function render() {
       onStart: (kind) => newChat(kind),
       onOpenIdeas: () => go('/ideas'),
       onOpenProfile: () => go('/profile'),
-      onSupport: () => go('/support'),
     }), 'home');
     return;
   }
@@ -258,11 +256,6 @@ function render() {
       onOpenChat: (id) => openChat(id),
       onOpenProfile: () => go('/profile'),
     }), 'history');
-    return;
-  }
-
-  if (route.name === 'support') {
-    mount(supportScreen({ onBack: telegramBack }), null);
     return;
   }
 

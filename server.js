@@ -797,8 +797,12 @@ const server = http.createServer(async (req, res) => {
   }
 
   try {
-    if (pathname === '/admin' || pathname === '/admin/') {
-      if (req.method !== 'GET') return json(res, 405, { error: { message: 'Нужен GET' } });
+    if (pathname === '/support' || pathname === '/support/') {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return json(res, 405, { error: { message: 'Метод не поддерживается' } });
+      return await serveStatic('/support.html', res);
+    }
+    if (pathname === '/adminsupport' || pathname === '/adminsupport/' || pathname === '/admin' || pathname === '/admin/') {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return json(res, 405, { error: { message: 'Нужен GET' } });
       return await serveStatic('/admin.html', res);
     }
     if (pathname.startsWith('/api/support/')) return await admin.handleSupport(req, res, pathname);
