@@ -302,6 +302,15 @@ async function boot() {
   if (!location.hash) location.hash = '#/home';
   window.addEventListener('hashchange', render);
   render();
+  if (typeof window.finishNoxenIntro === 'function') {
+    window.finishNoxenIntro();
+  } else {
+    const splash = document.getElementById('introSplash');
+    if (splash) {
+      splash.classList.add('intro-ready', 'is-closing');
+      window.setTimeout(() => splash.remove(), 180);
+    }
+  }
 
   window.addEventListener('noxen:error', (event) => {
     if (event.detail && event.detail.message) toast(event.detail.message, 'error');
@@ -327,79 +336,5 @@ window.noxenOpenHistory = () => openHistoryDrawer({
   onPick: openChat,
   onNew: () => newChat(),
 });
-
-function startIntroCode(canvas) {
-  const context = canvas && canvas.getContext('2d');
-  if (!context) return () => {};
-
-  const glyphs = '01アイウエオカキクケコサシスセソ{}[]<>/\\=+-';
-  const fontSize = 15;
-  const reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  let width = 0;
-  let height = 0;
-  let columns = [];
-  let frame = 0;
-  let active = true;
-
-  const resize = () => {
-    const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
-    width = window.innerWidth;
-    height = window.innerHeight;
-    canvas.width = Math.round(width * pixelRatio);
-    canvas.height = Math.round(height * pixelRatio);
-    context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
-    columns = Array.from({ length: Math.ceil(width / 21) }, (_, index) => ({
-      x: index * 21 + 3,
-      y: Math.random() * height,
-      speed: 5 + Math.random() * 6,
-    }));
-  };
-
-  const draw = () => {
-    if (!active) return;
-    context.fillStyle = 'rgba(8, 7, 11, 0.16)';
-    context.fillRect(0, 0, width, height);
-    context.font = fontSize + 'px ui-monospace, SFMono-Regular, Menlo, monospace';
-    context.textAlign = 'center';
-    context.textBaseline = 'top';
-
-    for (const column of columns) {
-      const glyph = glyphs[Math.floor(Math.random() * glyphs.length)];
-      const centerDistance = Math.abs(column.x - width / 2) / Math.max(width / 2, 1);
-      const alpha = (0.12 + Math.random() * 0.2) * (0.42 + centerDistance * 0.58);
-      context.fillStyle = Math.random() > 0.93
-        ? 'rgba(215, 204, 255, ' + alpha.toFixed(2) + ')'
-        : 'rgba(153, 220, 190, ' + alpha.toFixed(2) + ')';
-      context.fillText(glyph, column.x, column.y);
-      column.y += column.speed;
-      if (column.y > height + fontSize) {
-        column.y = -fontSize - Math.random() * height * 0.2;
-        column.speed = 5 + Math.random() * 6;
-      }
-    }
-
-    if (!reducedMotion) frame = window.requestAnimationFrame(draw);
-  };
-
-  resize();
-  window.addEventListener('resize', resize, { passive: true });
-  draw();
-
-  return () => {
-    active = false;
-    window.cancelAnimationFrame(frame);
-    window.removeEventListener('resize', resize);
-  };
-}
-
-const introSplash = document.getElementById('introSplash');
-if (introSplash) {
-  const stopIntroCode = startIntroCode(document.getElementById('introCode'));
-  window.setTimeout(() => introSplash.classList.add('is-closing'), 1320);
-  window.setTimeout(() => {
-    introSplash.remove();
-    stopIntroCode();
-  }, 1500);
-}
 
 boot();

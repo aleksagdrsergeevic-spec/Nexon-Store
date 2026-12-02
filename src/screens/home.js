@@ -48,20 +48,41 @@ export function homeScreen({ status, onStart, onOpenProfile }) {
   statusCard.addEventListener('click', onOpenProfile);
   scroll.appendChild(statusCard);
 
+  const supportMessage = 'Приветствую! Нужна помощь с сервисом NOXEN.';
   const tiles = el('div', { class: 'tiles' });
-  const tile = (iconName, title, sub, onClick) => {
-    const button = el('button', { class: 'tile', type: 'button' });
+  const tileContent = (container, iconName, title, sub) => {
     const iconWrap = el('span', { class: 'tile-icon' });
     iconWrap.innerHTML = icon(iconName, 20);
-    button.append(iconWrap, el('span', { class: 'tile-title', text: title }), el('span', { class: 'tile-sub', text: sub }));
+    container.append(iconWrap, el('span', { class: 'tile-title', text: title }), el('span', { class: 'tile-sub', text: sub }));
+  };
+  const tile = (iconName, title, sub, onClick) => {
+    const button = el('button', { class: 'tile', type: 'button' });
+    tileContent(button, iconName, title, sub);
     button.addEventListener('click', onClick);
     return button;
   };
+  const tileLink = (iconName, title, sub, href) => {
+    const link = el('a', {
+      class: 'tile tile-link',
+      href,
+      target: '_blank',
+      rel: 'noopener noreferrer',
+    });
+    tileContent(link, iconName, title, sub);
+    return link;
+  };
 
-  tiles.append(
+  const chatColumn = el('div', { class: 'tile-column' });
+  chatColumn.append(
     tile('message', 'Чат', 'Начать диалог', () => onStart('chat')),
-    tile('image', 'Картинка', 'Разбор изображений', () => onStart('image')),
+    tileLink('coin', 'Купить токены', 'Открыть FunPay', 'https://funpay.com/users/22204592/'),
   );
+  const imageColumn = el('div', { class: 'tile-column' });
+  imageColumn.append(
+    tile('image', 'Картинка', 'Разбор изображений', () => onStart('image')),
+    tileLink('mail-in', 'Поддержка', 'Написать в Telegram', 'https://t.me/NoxenAPISupport?text=' + encodeURIComponent(supportMessage)),
+  );
+  tiles.append(chatColumn, imageColumn);
   scroll.appendChild(tiles);
 
   view.appendChild(scroll);

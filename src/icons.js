@@ -26,6 +26,7 @@ const PATHS = {
   history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 8v4.5l3 1.8"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
   message: '<path d="M20 12a8 8 0 0 1-8 8H8l-4 2.5 1.3-4A8 8 0 0 1 11 4h1a8 8 0 0 1 8 8z"/>',
+  'mail-in': '<rect width="18" height="13" x="3" y="8" rx="2"/><path d="m3 9 9 6 9-6M12 2v9m-3-3 3 3 3-3"/>',
   image:
     '<rect width="18" height="18" x="3" y="3" rx="3"/><circle cx="9" cy="9" r="1.6"/><path d="m21 15-4.5-4.5L6 21"/>',
   gift: '<rect width="18" height="12" x="3" y="9" rx="2.5"/><path d="M3 13h18"/><path d="M12 9V3"/><path d="M8 3h4a2 2 0 0 1 0 4H8a2 2 0 0 1 0-4z"/><path d="M16 3h-4a2 2 0 0 0 0 4h4a2 2 0 0 0 0-4z"/>',
@@ -48,6 +49,7 @@ const PATHS = {
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5.3l3.4 2"/>',
   coins:
     '<circle cx="9" cy="9" r="6"/><path d="M17.4 5.6a6 6 0 0 1 0 11.8"/><path d="M15.4 19.5a6 6 0 0 0 4-3"/>',
+  coin: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="6.6"/><path d="m12 8.6 1.1 2.3 2.3 1.1-2.3 1.1-1.1 2.3-1.1-2.3-2.3-1.1 2.3-1.1z"/>',
   slab: '<rect width="18" height="18" x="3" y="3" rx="3"/><path d="M8 8h8v8H8z"/>',
   slash: '<path d="M16 3 8 21"/>',
   stop: '<rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none"/>',
