@@ -68,6 +68,10 @@ export function homeScreen({ status, onStart, onOpenProfile }) {
   );
   tiles.append(chatColumn, imageColumn);
   scroll.appendChild(tiles);
+  scroll.appendChild(el('p', {
+    class: 'home-note',
+    text: 'Ответы приходят от моделей, подключённых к вашему шлюзу. Nexon Store не подменяет их и не придумывает ответы.',
+  }));
 
   view.appendChild(scroll);
   return { view };
