@@ -80,7 +80,7 @@ export function homeScreen({ status, onStart, onOpenProfile }) {
   const imageColumn = el('div', { class: 'tile-column' });
   imageColumn.append(
     tile('image', 'Картинка', 'Разбор изображений', () => onStart('image')),
-    tileLink('mail-in', 'Поддержка', 'Написать в Telegram', 'https://t.me/NoxenAPISupport?text=' + encodeURIComponent(supportMessage)),
+    tileLink('mail-in', 'Поддержка', 'Написать в Telegram', 'https://t.me/eqqso?text=' + encodeURIComponent(supportMessage)),
   );
   tiles.append(chatColumn, imageColumn);
   scroll.appendChild(tiles);
