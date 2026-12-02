@@ -16,9 +16,31 @@ let supportPresenceTimer = null;
 let supportTypingTimer = null;
 let supportAdminTyping = false;
 let supportSelectedId = '';
+let supportSelectedClosed = false;
 let supportChatRequest = 0;
 let supportListInFlight = false;
+let supportChatsCache = [];
+let supportMessagesCache = [];
+let supportDraftChatId = '';
+let supportSelectedFiles = [];
+let supportUploadedAttachments = [];
+let supportEditingMessageId = '';
+let supportEditingText = '';
+let supportEditingError = '';
+let supportEditSaving = false;
+const SUPPORT_FILE_MAX = 15 * 1024 * 1024;
+const SUPPORT_FILE_COUNT = 4;
 const supportOnlyPage = location.pathname.replace(/\/+$/, '') === '/adminsupport';
+const adminIntroSplash = $('introSplash');
+function finishAdminIntro() {
+  if (typeof window.finishNoxenIntro === 'function') {
+    window.finishNoxenIntro();
+    return;
+  }
+  if (!adminIntroSplash) return;
+  adminIntroSplash.classList.add('intro-ready', 'is-closing');
+  window.setTimeout(() => adminIntroSplash.remove(), 180);
+}
 
 function formatNumber(value) {
   return value === null || value === undefined ? '—' : Number(value).toLocaleString('ru-RU');
@@ -46,6 +68,12 @@ function showLogin(message = '') {
   supportTypingTimer = null;
   supportAdminTyping = false;
   supportSelectedId = '';
+  supportSelectedClosed = false;
+  supportMessagesCache = [];
+  supportEditingMessageId = '';
+  supportEditingText = '';
+  supportEditingError = '';
+  supportEditSaving = false;
   supportChatRequest += 1;
   $('loginView').classList.remove('hidden');
   $('dashboard').classList.add('hidden');
@@ -196,7 +224,66 @@ async function loadDashboard() {
 }
 
 
+function supportAttachmentNode(attachment) {
+  const card = node('div', 'support-admin-attachment');
+  if (attachment.mime.startsWith('image/')) {
+    const open = node('a', 'support-admin-media-open');
+    open.href = attachment.url;
+    open.target = '_blank';
+    open.rel = 'noopener noreferrer';
+    const image = node('img', 'support-admin-image');
+    image.src = attachment.url;
+    image.alt = attachment.name;
+    image.loading = 'lazy';
+    open.appendChild(image);
+    card.appendChild(open);
+  } else {
+    const video = node('video', 'support-admin-video');
+    video.src = attachment.url;
+    video.controls = true;
+    video.playsInline = true;
+    video.preload = 'metadata';
+    card.appendChild(video);
+  }
+  const name = node('a', 'support-admin-attachment-name', attachment.name);
+  name.href = attachment.url;
+  name.target = '_blank';
+  name.rel = 'noopener noreferrer';
+  card.appendChild(name);
+  return card;
+}
+
+function supportMessageCopyContent(message) {
+  const text = message.text || '';
+  const attachments = (message.attachments || []).map((attachment) => attachment.name);
+  return [text, attachments.length ? 'Вложения: ' + attachments.join(', ') : ''].filter(Boolean).join('\n\n');
+}
+
+async function copySupportMessage(message, button) {
+  const content = supportMessageCopyContent(message);
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(content);
+    } else {
+      const temporary = document.createElement('textarea');
+      temporary.value = content;
+      temporary.style.cssText = 'position:fixed;top:-1000px;opacity:0';
+      document.body.appendChild(temporary);
+      temporary.select();
+      const copied = document.execCommand('copy');
+      temporary.remove();
+      if (!copied) throw new Error('Копирование недоступно в этом браузере.');
+    }
+    const label = button.textContent;
+    button.textContent = 'Скопировано';
+    window.setTimeout(() => { if (button.isConnected) button.textContent = label; }, 1400);
+  } catch (error) {
+    $('supportListError').textContent = error.message || 'Не удалось скопировать сообщение.';
+  }
+}
+
 function renderSupportMessages(messages, forceBottom = false) {
+  supportMessagesCache = messages;
   const target = $('supportAdminMessages');
   const nearBottom = target.scrollHeight - target.scrollTop - target.clientHeight < 90;
   target.replaceChildren();
@@ -206,43 +293,196 @@ function renderSupportMessages(messages, forceBottom = false) {
   }
   for (const message of messages) {
     const isTeam = message.sender === 'support';
+    const isEditing = isTeam && supportEditingMessageId === message.id;
     const bubble = node('article', 'support-admin-message' + (isTeam ? ' support-admin-message--team' : ''));
-    bubble.append(
-      node('div', 'support-admin-message-sender', isTeam ? 'Поддержка' : 'Пользователь'),
-      node('div', 'support-admin-message-text', message.text),
-    );
-    const time = node('time', '', formatDate(message.createdAt));
-    time.dateTime = new Date(message.createdAt).toISOString();
+    bubble.appendChild(node('div', 'support-admin-message-sender', isTeam ? 'Поддержка' : 'Пользователь'));
+    if (isEditing) {
+      const form = node('form', 'support-admin-message-edit-form');
+      const editor = node('textarea', 'support-admin-message-editor');
+      editor.maxLength = 5000;
+      editor.setAttribute('aria-label', 'Изменить своё сообщение');
+      editor.value = supportEditingText;
+      editor.addEventListener('input', () => { supportEditingText = editor.value; });
+      const controls = node('div', 'support-admin-message-edit-controls');
+      const save = node('button', 'support-message-action is-primary', supportEditSaving ? 'Сохраняем…' : 'Сохранить');
+      save.type = 'submit';
+      save.disabled = supportEditSaving;
+      const cancel = node('button', 'support-message-action', 'Отмена');
+      cancel.type = 'button';
+      cancel.addEventListener('click', () => {
+        supportEditingMessageId = '';
+        supportEditingText = '';
+        supportEditingError = '';
+        renderSupportReplyAttachments();
+        renderSupportMessages(supportMessagesCache);
+      });
+      controls.append(save, cancel);
+      form.append(editor, controls);
+      form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        if (supportEditSaving) return;
+        supportEditSaving = true;
+        supportEditingText = editor.value;
+        supportEditingError = '';
+        renderSupportReplyAttachments();
+        try {
+          const data = await api('/api/admin/support/edit', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ chatId: supportSelectedId, messageId: message.id, message: supportEditingText }),
+          });
+          supportEditingMessageId = '';
+          supportEditingText = '';
+          supportEditingError = '';
+          renderSupportMessages(data.chat.messages || []);
+          await loadSupportList(true);
+        } catch (error) {
+          supportEditingError = error.message || 'Не удалось изменить сообщение.';
+          if (error.status === 401) showLogin('Сессия завершилась. Войдите снова.');
+        } finally {
+          supportEditSaving = false;
+          renderSupportReplyAttachments();
+          if (supportEditingMessageId) {
+            renderSupportMessages(supportMessagesCache);
+            const activeEditor = target.querySelector('.support-admin-message-editor');
+            if (activeEditor) activeEditor.focus();
+          }
+        }
+      });
+      bubble.append(form, node('p', 'support-admin-message-edit-error', supportEditingError));
+    } else if (message.text) {
+      bubble.appendChild(node('div', 'support-admin-message-text', message.text));
+    }
+    if (message.attachments && message.attachments.length) {
+      const attachments = node('div', 'support-admin-attachments');
+      for (const attachment of message.attachments) attachments.appendChild(supportAttachmentNode(attachment));
+      bubble.appendChild(attachments);
+    }
+    const time = node('time', '', formatDate(message.editedAt || message.createdAt) + (message.editedAt ? ' · изменено' : ''));
+    time.dateTime = new Date(message.editedAt || message.createdAt).toISOString();
     bubble.appendChild(time);
+    const actions = node('div', 'support-admin-message-actions');
+    const copy = node('button', 'support-message-action', 'Копировать');
+    copy.type = 'button';
+    copy.addEventListener('click', () => void copySupportMessage(message, copy));
+    actions.appendChild(copy);
+    if (isTeam && message.text && !isEditing && !supportSelectedClosed) {
+      const edit = node('button', 'support-message-action', 'Изменить');
+      edit.type = 'button';
+      edit.addEventListener('click', () => {
+        supportChatRequest += 1;
+        supportEditingMessageId = message.id;
+        supportEditingText = message.text;
+        supportEditingError = '';
+        renderSupportReplyAttachments();
+        renderSupportMessages(supportMessagesCache);
+        const activeEditor = target.querySelector('.support-admin-message-editor');
+        if (activeEditor) activeEditor.focus();
+      });
+      actions.appendChild(edit);
+    }
+    bubble.appendChild(actions);
     target.appendChild(bubble);
   }
   if (forceBottom || nearBottom) target.scrollTop = target.scrollHeight;
 }
 
 function renderSupportList(chats) {
+  supportChatsCache = chats;
   const list = $('supportChatList');
   list.replaceChildren();
   let unreadTotal = 0;
-  for (const chat of chats) {
-    unreadTotal += chat.unreadCount || 0;
-    const button = node('button', 'support-admin-choice' + (chat.chatId === supportSelectedId ? ' selected' : ''));
+  for (const chat of chats) unreadTotal += chat.unreadCount || 0;
+  const query = $('supportSearchInput').value.trim().toLocaleLowerCase('ru');
+  const unreadOnly = $('supportUnreadFilter').value === 'unread';
+  const visibleChats = chats.filter((chat) => {
+    if (unreadOnly && !chat.unreadCount) return false;
+    const last = chat.lastMessage || {};
+    const haystack = [
+      'Ticket#' + chat.ticketNumber,
+      chat.title,
+      chat.searchText,
+      last.text,
+      ...(last.attachments || []),
+    ].join(' ').toLocaleLowerCase('ru');
+    return !query || haystack.includes(query);
+  }).sort((a, b) => (b.unreadCount > 0) - (a.unreadCount > 0) || b.lastActivityAt - a.lastActivityAt);
+
+  for (const chat of visibleChats) {
+    const button = node('button', 'support-admin-choice' + (chat.chatId === supportSelectedId ? ' selected' : '') + (chat.unreadCount ? ' has-unread' : '') + (chat.closedAt ? ' is-closed' : ''));
     button.type = 'button';
     button.dataset.chatId = chat.chatId;
     button.appendChild(node('div', 'support-admin-choice-head'));
     const head = button.firstChild;
     head.appendChild(node('span', 'support-admin-choice-title', chat.title || 'Ticket#' + chat.ticketNumber));
+    if (chat.closedAt) head.appendChild(node('span', 'support-closed-badge', 'ЗАКРЫТО'));
     if (chat.unreadCount) head.appendChild(node('span', 'support-unread-count', formatNumber(chat.unreadCount)));
+    const last = chat.lastMessage;
+    const filePreview = last && last.attachments && last.attachments.length ? 'Фото/видео: ' + last.attachments.join(', ') : '';
+    const preview = last ? (last.sender === 'support' ? 'Поддержка: ' : 'Пользователь: ') + (last.text || filePreview || 'Вложение') : 'Пока нет сообщений';
     button.append(
-      node('span', 'support-admin-choice-preview', chat.lastMessage ? (chat.lastMessage.sender === 'support' ? 'Поддержка: ' : 'Пользователь: ') + chat.lastMessage.text : 'Пока нет сообщений'),
-      node('span', 'support-admin-choice-date', 'Ticket#' + chat.ticketNumber + ' · ' + formatDate(chat.lastActivityAt) + ' · ' + formatNumber(chat.messageCount) + ' сообщ.'),
+      node('span', 'support-admin-choice-preview', preview),
+      node('span', 'support-admin-choice-date', 'Ticket#' + chat.ticketNumber + ' · ' + (chat.closedAt ? 'Закрыто ' + formatDate(chat.closedAt) : formatDate(chat.lastActivityAt)) + ' · ' + formatNumber(chat.messageCount) + ' сообщ.'),
     );
     button.addEventListener('click', () => selectSupportChat(chat.chatId));
     list.appendChild(button);
   }
-  $('emptySupportChats').classList.toggle('hidden', chats.length > 0);
+  $('supportListSummary').textContent = visibleChats.length + ' из ' + chats.length + ' обращений · ' + unreadTotal + ' непрочитанных';
+  $('emptySupportChats').textContent = chats.length ? 'По этому фильтру обращений нет' : 'Новых обращений пока нет';
+  $('emptySupportChats').classList.toggle('hidden', visibleChats.length > 0);
   const badge = $('supportUnreadBadge');
   badge.textContent = unreadTotal > 99 ? '99+' : String(unreadTotal);
   badge.classList.toggle('hidden', unreadTotal === 0);
+}
+
+function supportFileMime(file) {
+  const allowed = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'video/mp4', 'video/quicktime', 'video/webm'];
+  if (allowed.includes(file.type)) return file.type;
+  const extension = String(file.name || '').split('.').pop().toLowerCase();
+  const types = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm' };
+  return types[extension] || '';
+}
+
+function renderSupportReplyAttachments() {
+  const target = $('supportReplyAttachments');
+  target.replaceChildren();
+  for (const [index, file] of supportSelectedFiles.entries()) {
+    const chip = node('div', 'support-reply-attachment-chip');
+    chip.appendChild(node('span', '', file.name + ' · ' + formatNumber(Math.ceil(file.size / 1024)) + ' КБ'));
+    const remove = node('button', '', '×');
+    remove.type = 'button';
+    remove.setAttribute('aria-label', 'Убрать ' + file.name);
+    remove.addEventListener('click', () => {
+      supportSelectedFiles.splice(index, 1);
+      renderSupportReplyAttachments();
+    });
+    chip.appendChild(remove);
+    target.appendChild(chip);
+  }
+  for (const attachment of supportUploadedAttachments) {
+    target.appendChild(node('div', 'support-reply-attachment-chip is-uploaded', 'Готово: ' + attachment.name));
+  }
+  $('supportReplyButton').disabled = Boolean(supportReplySending || supportEditingMessageId || supportEditSaving)
+    || (!$('supportReplyInput').value.trim() && !supportSelectedFiles.length && !supportUploadedAttachments.length);
+  $('supportAttachButton').disabled = Boolean(supportReplySending || supportEditingMessageId || supportEditSaving)
+    || supportSelectedFiles.length + supportUploadedAttachments.length >= SUPPORT_FILE_COUNT;
+}
+
+let supportReplySending = false;
+
+async function uploadAdminSupportAttachment(file, chatId) {
+  const mime = supportFileMime(file);
+  if (!mime) throw new Error('Поддерживаются JPG, PNG, GIF, WebP, MP4, MOV и WebM.');
+  return api('/api/admin/support/upload', {
+    method: 'POST',
+    headers: {
+      'Content-Type': mime,
+      'X-Support-File-Type': mime,
+      'X-Support-File-Name': encodeURIComponent(String(file.name || 'файл').slice(0, 180)),
+      'X-Support-Chat-Id': chatId,
+    },
+    body: file,
+  });
 }
 
 async function loadSupportList(silent = false) {
@@ -280,6 +520,7 @@ function renderVisitorPresence(visitor = {}) {
 }
 
 async function loadSupportChat(chatId, forceBottom = false) {
+  if (supportEditingMessageId) return;
   const requestId = ++supportChatRequest;
   try {
     const data = await api('/api/admin/support/chat', {
@@ -287,14 +528,33 @@ async function loadSupportChat(chatId, forceBottom = false) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ chatId }),
     });
-    if (requestId !== supportChatRequest || supportSelectedId !== chatId) return;
+    if (requestId !== supportChatRequest || supportSelectedId !== chatId || supportEditingMessageId) return;
     const chat = data.chat;
+    supportSelectedClosed = Boolean(chat.closedAt);
+    if (supportDraftChatId !== chatId) {
+      supportDraftChatId = chatId;
+      supportSelectedFiles = [];
+      supportUploadedAttachments = [];
+      $('supportReplyInput').value = '';
+    }
+    if (!supportSelectedFiles.length && !supportUploadedAttachments.length) {
+      supportUploadedAttachments = Array.isArray(chat.pendingAttachments) ? chat.pendingAttachments : [];
+    }
+    renderSupportReplyAttachments();
     $('supportChatTitle').textContent = chat.title || 'Ticket#' + chat.ticketNumber;
-    $('supportChatMeta').textContent = 'Ticket#' + chat.ticketNumber + ' · ' + formatDate(chat.createdAt) + ' · ' + formatNumber(chat.messages.length) + ' сообщений';
+    $('supportChatTitle').classList.toggle('is-closed', supportSelectedClosed);
+    $('supportChatMeta').textContent = 'Ticket#' + chat.ticketNumber + ' · ' + formatDate(chat.createdAt) + ' · ' + formatNumber(chat.messages.length) + ' сообщений' + (chat.closedAt ? ' · Закрыто ' + formatDate(chat.closedAt) : '');
     renderVisitorPresence(data.visitor);
-    $('editSupportTitleButton').disabled = false;
+    if (supportSelectedClosed) {
+      $('supportVisitorPresence').textContent = 'Обращение закрыто';
+      $('supportVisitorPresence').classList.remove('is-online');
+    }
+    $('editSupportTitleButton').disabled = supportSelectedClosed;
+    $('closeSupportTicketButton').classList.toggle('hidden', supportSelectedClosed);
+    $('closeSupportTicketButton').disabled = false;
     if ($('supportRenameForm').classList.contains('hidden')) $('supportRenameInput').value = chat.title || 'Ticket#' + chat.ticketNumber;
-    $('supportReplyForm').classList.remove('hidden');
+    if (supportSelectedClosed) $('supportRenameForm').classList.add('hidden');
+    $('supportReplyForm').classList.toggle('hidden', supportSelectedClosed);
     $('supportReplyMessage').textContent = '';
     renderSupportMessages(chat.messages || [], forceBottom);
     await loadSupportList(true);
@@ -339,8 +599,24 @@ function releaseAdminSupportPresence() {
 }
 
 function selectSupportChat(chatId) {
+  if (supportReplySending || supportEditSaving) return;
   setAdminTyping(false);
+  if (supportSelectedId !== chatId) {
+    supportEditingMessageId = '';
+    supportEditingText = '';
+    supportEditingError = '';
+    supportMessagesCache = [];
+    supportChatRequest += 1;
+    supportDraftChatId = chatId;
+    supportSelectedFiles = [];
+    supportUploadedAttachments = [];
+    $('supportReplyInput').value = '';
+    $('supportReplyFileInput').value = '';
+  }
   supportSelectedId = chatId;
+  supportSelectedClosed = false;
+  $('closeSupportTicketButton').classList.add('hidden');
+  renderSupportReplyAttachments();
   $('supportInbox').classList.add('is-chat-open');
   $('supportChatPanel').classList.add('is-open');
   $('supportChatTitle').textContent = 'Загрузка чата…';
@@ -738,6 +1014,8 @@ $('supportRefreshButton').addEventListener('click', () => {
   void loadSupportList(false);
   if (supportSelectedId) void loadSupportChat(supportSelectedId);
 });
+$('supportSearchInput').addEventListener('input', () => renderSupportList(supportChatsCache));
+$('supportUnreadFilter').addEventListener('change', () => renderSupportList(supportChatsCache));
 $('backSupportListButton').addEventListener('click', () => {
   setAdminTyping(false);
   $('supportInbox').classList.remove('is-chat-open');
@@ -779,32 +1057,116 @@ $('supportRenameForm').addEventListener('submit', async (event) => {
     button.disabled = false;
   }
 });
+$('closeSupportTicketButton').addEventListener('click', async () => {
+  if (!supportSelectedId || supportSelectedClosed || supportReplySending || supportEditSaving) return;
+  if (!window.confirm('Закрыть обращение? История останется доступна администратору, а у пользователя чат очистится.')) return;
+  const button = $('closeSupportTicketButton');
+  button.disabled = true;
+  $('supportListError').textContent = '';
+  try {
+    const data = await api('/api/admin/support/close', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chatId: supportSelectedId }),
+    });
+    supportSelectedClosed = Boolean(data.chat.closedAt);
+    supportEditingMessageId = '';
+    supportEditingText = '';
+    supportEditingError = '';
+    supportSelectedFiles = [];
+    supportUploadedAttachments = [];
+    $('supportReplyInput').value = '';
+    $('supportReplyFileInput').value = '';
+    $('supportChatTitle').textContent = data.chat.title || 'Ticket#' + data.chat.ticketNumber;
+    $('supportChatTitle').classList.add('is-closed');
+    $('supportChatMeta').textContent = 'Ticket#' + data.chat.ticketNumber + ' · ' + formatDate(data.chat.createdAt) + ' · ' + formatNumber(data.chat.messages.length) + ' сообщений · Закрыто ' + formatDate(data.chat.closedAt);
+    $('supportVisitorPresence').textContent = 'Обращение закрыто';
+    $('supportVisitorPresence').classList.remove('is-online');
+    $('editSupportTitleButton').disabled = true;
+    $('supportRenameForm').classList.add('hidden');
+    $('supportReplyForm').classList.add('hidden');
+    button.classList.add('hidden');
+    renderSupportReplyAttachments();
+    renderSupportMessages(data.chat.messages || []);
+    await loadSupportList(true);
+  } catch (error) {
+    $('supportListError').textContent = error.message || 'Не удалось закрыть обращение.';
+    if (error.status === 401) showLogin('Сессия завершилась. Войдите снова.');
+  } finally {
+    button.disabled = false;
+  }
+});
+$('supportAttachButton').addEventListener('click', () => {
+  if (supportSelectedId && !supportReplySending) $('supportReplyFileInput').click();
+});
+$('supportReplyFileInput').addEventListener('change', () => {
+  const files = Array.from($('supportReplyFileInput').files || []);
+  $('supportReplyFileInput').value = '';
+  const errors = [];
+  for (const file of files) {
+    if (supportSelectedFiles.length + supportUploadedAttachments.length >= SUPPORT_FILE_COUNT) {
+      errors.push('К одному ответу можно прикрепить не больше 4 файлов.');
+      break;
+    }
+    if (!supportFileMime(file)) {
+      errors.push('«' + file.name + '»: допустимы фото JPG, PNG, GIF, WebP и видео MP4, MOV, WebM.');
+      continue;
+    }
+    if (file.size > SUPPORT_FILE_MAX) {
+      errors.push('«' + file.name + '» больше 15 МБ.');
+      continue;
+    }
+    supportSelectedFiles.push(file);
+  }
+  $('supportReplyMessage').textContent = errors.join(' ');
+  renderSupportReplyAttachments();
+});
 $('supportReplyForm').addEventListener('submit', async (event) => {
   event.preventDefault();
   const message = $('supportReplyInput').value.trim();
-  if (!message || !supportSelectedId) return;
+  if ((!message && !supportSelectedFiles.length && !supportUploadedAttachments.length) || !supportSelectedId || supportReplySending) return;
   setAdminTyping(false);
-  const button = $('supportReplyButton');
-  button.disabled = true;
+  supportReplySending = true;
   $('supportReplyMessage').textContent = '';
+  renderSupportReplyAttachments();
   try {
+    const filesToUpload = supportSelectedFiles.slice();
+    for (let index = 0; index < filesToUpload.length; index += 1) {
+      const file = filesToUpload[index];
+      $('supportReplyMessage').textContent = 'Загрузка файла ' + (index + 1) + ' из ' + filesToUpload.length + '…';
+      const uploaded = await uploadAdminSupportAttachment(file, supportSelectedId);
+      supportUploadedAttachments.push(uploaded.attachment);
+      supportSelectedFiles = supportSelectedFiles.filter((item) => item !== file);
+      renderSupportReplyAttachments();
+    }
+    $('supportReplyMessage').textContent = 'Отправка…';
     const data = await api('/api/admin/support/reply', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chatId: supportSelectedId, message }),
+      body: JSON.stringify({
+        chatId: supportSelectedId,
+        message,
+        attachments: supportUploadedAttachments.map((attachment) => attachment.id),
+      }),
     });
     $('supportReplyInput').value = '';
-    $('supportChatMeta').textContent = formatDate(data.chat.createdAt) + ' · ' + formatNumber(data.chat.messages.length) + ' сообщений';
+    supportUploadedAttachments = Array.isArray(data.chat.pendingAttachments) ? data.chat.pendingAttachments : [];
+    $('supportChatMeta').textContent = 'Ticket#' + data.chat.ticketNumber + ' · ' + formatDate(data.chat.createdAt) + ' · ' + formatNumber(data.chat.messages.length) + ' сообщений';
+    $('supportReplyMessage').textContent = '';
     renderSupportMessages(data.chat.messages || [], true);
     await loadSupportList(true);
   } catch (error) {
     $('supportReplyMessage').textContent = error.message;
     if (error.status === 401) showLogin('Сессия завершилась. Войдите снова.');
   } finally {
-    button.disabled = false;
+    supportReplySending = false;
+    renderSupportReplyAttachments();
   }
 });
-$('supportReplyInput').addEventListener('input', () => setAdminTyping(Boolean($('supportReplyInput').value.trim())));
+$('supportReplyInput').addEventListener('input', () => {
+  setAdminTyping(Boolean($('supportReplyInput').value.trim()));
+  renderSupportReplyAttachments();
+});
 $('supportReplyInput').addEventListener('keydown', (event) => {
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
@@ -909,5 +1271,7 @@ $('logoutButton').addEventListener('click', async () => {
     if (data.authenticated) await enterDashboard(data.previewAccess);
   } catch (error) {
     showLogin(error.message);
+  } finally {
+    finishAdminIntro();
   }
 })();

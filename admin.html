@@ -137,6 +137,14 @@
       <div class="support-inbox" id="supportInbox">
         <aside class="support-list-panel">
           <h3>Обращения</h3>
+          <div class="support-list-tools">
+            <input id="supportSearchInput" type="search" placeholder="Поиск по тикетам и сообщениям…" aria-label="Поиск обращений">
+            <select id="supportUnreadFilter" aria-label="Фильтр обращений">
+              <option value="all">Все обращения</option>
+              <option value="unread">Только непрочитанные</option>
+            </select>
+          </div>
+          <p class="support-list-summary muted" id="supportListSummary"></p>
           <div class="support-admin-chat-list" id="supportChatList" aria-live="polite"></div>
           <p class="empty hidden" id="emptySupportChats">Новых обращений пока нет</p>
           <p class="support-list-error" id="supportListError" role="status"></p>
@@ -146,6 +154,7 @@
             <button class="button support-back-to-list" id="backSupportListButton" type="button">Все чаты</button>
             <div class="support-admin-heading-copy"><h3 id="supportChatTitle">Выберите обращение</h3><p class="muted" id="supportChatMeta">Переписка появится здесь</p><p class="support-visitor-presence muted" id="supportVisitorPresence">Статус пользователя неизвестен</p></div>
             <button class="button support-rename-toggle" id="editSupportTitleButton" type="button" disabled>Изменить название</button>
+            <button class="button danger support-close-ticket hidden" id="closeSupportTicketButton" type="button">Закрыть обращение</button>
           </div>
           <form class="support-rename-form hidden" id="supportRenameForm">
             <input id="supportRenameInput" type="text" maxlength="80" autocomplete="off" placeholder="Название обращения" aria-label="Название обращения" required>
@@ -157,8 +166,13 @@
             <p class="empty" id="supportSelectHint">Выберите чат слева, чтобы прочитать переписку.</p>
           </div>
           <form class="support-reply-form hidden" id="supportReplyForm">
-            <textarea id="supportReplyInput" rows="2" maxlength="5000" placeholder="Ответ пользователю…" aria-label="Ответ пользователю"></textarea>
-            <button class="button primary" id="supportReplyButton" type="submit">Отправить ответ</button>
+            <input class="support-file-input" id="supportReplyFileInput" type="file" accept="image/*,video/mp4,video/quicktime,video/webm" multiple aria-label="Выбрать фото или видео">
+            <div class="support-reply-attachments" id="supportReplyAttachments"></div>
+            <div class="support-reply-controls">
+              <button class="button support-attach-button" id="supportAttachButton" type="button" aria-label="Прикрепить фото или видео">＋</button>
+              <textarea id="supportReplyInput" rows="2" maxlength="5000" placeholder="Ответ пользователю…" aria-label="Ответ пользователю"></textarea>
+              <button class="button primary" id="supportReplyButton" type="submit">Отправить</button>
+            </div>
             <p class="message" id="supportReplyMessage" role="status" aria-live="polite"></p>
           </form>
         </section>
@@ -166,6 +180,15 @@
     </section>
   </section>
 </main>
+<div class="intro-splash" id="introSplash" role="status" aria-label="NOXEN Panel">
+  <canvas class="intro-splash__code" id="introCode" aria-hidden="true"></canvas>
+  <div class="intro-splash__content">
+    <div class="intro-splash__wordmark" id="adminIntroWordmark">NOXEN</div>
+    <div class="intro-splash__rule" aria-hidden="true"></div>
+    <div class="intro-splash__subtitle" id="adminIntroSubtitle">Panel</div>
+  </div>
+</div>
+<script src="/src/intro.js"></script>
 <script src="/admin.js" defer></script>
 </body>
 </html>

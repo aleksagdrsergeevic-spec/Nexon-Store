@@ -1,5 +1,9 @@
 (() => {
   const splash = document.getElementById('introSplash');
+  if (window.location.pathname.replace(/\/+$/, '') === '/adminsupport') {
+    if (splash) splash.remove();
+    return;
+  }
   const canvas = document.getElementById('introCode');
   if (!splash || !canvas) return;
 

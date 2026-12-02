@@ -495,7 +495,11 @@ const WELCOME_TEXT = [
 ].join('\n');
 
 function startWelcomeBot(token, appUrl) {
-  if (typeof token !== 'string' || !token.trim()) return () => {};
+  if (typeof token !== 'string' || !token.trim()) {
+    const stop = () => {};
+    stop.notifySupportReply = async () => {};
+    return stop;
+  }
   const botToken = token.trim();
   const appLink = String(appUrl || '').trim();
   let stopped = false;
@@ -535,6 +539,37 @@ function startWelcomeBot(token, appUrl) {
         [{ text: '📞 Поддержка', web_app: { url: appUrl.origin + '/support' } }],
       ],
     };
+  }
+
+  function supportWebAppUrl() {
+    try {
+      const url = new URL(appLink);
+      if (url.protocol !== 'https:' || url.username || url.password) return '';
+      return url.origin + '/support';
+    } catch (err) {
+      return '';
+    }
+  }
+
+  async function notifySupportReply(event) {
+    const userId = String(event && event.userId || '');
+    const supportUrl = supportWebAppUrl();
+    if (!supportUrl || !/^\d{1,16}$/.test(userId) || !event) return;
+
+    const ticket = Number.isSafeInteger(event.ticketNumber) ? 'Ticket#' + event.ticketNumber : 'Обращение';
+    const title = String(event.title || ticket).replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 80) || ticket;
+    const message = String(event.message || '')
+      .replace(/\r\n?/g, '\n')
+      .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, ' ')
+      .slice(0, 3500);
+    const prefix = 'Новое сообщение от поддержки в ';
+    const text = prefix + title + '.\n\n' + message;
+    await telegram('sendMessage', {
+      chat_id: userId,
+      text,
+      entities: [{ type: 'bold', offset: prefix.length, length: title.length }],
+      reply_markup: { inline_keyboard: [[{ text: 'Открыть чат', web_app: { url: supportUrl } }]] },
+    });
   }
 
   async function handleMessage(message) {
@@ -577,7 +612,9 @@ function startWelcomeBot(token, appUrl) {
   }
 
   void poll();
-  return () => { stopped = true; };
+  const stop = () => { stopped = true; };
+  stop.notifySupportReply = notifySupportReply;
+  return stop;
 }
 
 module.exports = { startTelegramBot, startWelcomeBot };

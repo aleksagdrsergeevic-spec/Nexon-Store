@@ -313,18 +313,62 @@ export function fetchSupportChat() {
   return requestJson('/api/support/chat', { headers: { Accept: 'application/json' } });
 }
 
-export function sendSupportPresence(typing) {
+export function sendSupportPresence(typing, active = true) {
   return requestJson('/api/support/presence', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({ typing: Boolean(typing) }),
+    body: JSON.stringify({ typing: Boolean(typing), active: Boolean(active) }),
   });
 }
 
-export function sendSupportMessage(message) {
+const SUPPORT_MEDIA_MIME_BY_EXTENSION = {
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp',
+  mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm',
+};
+
+export function supportAttachmentMime(file) {
+  if (['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'video/mp4', 'video/quicktime', 'video/webm'].includes(file.type)) return file.type;
+  const extension = String(file.name || '').split('.').pop().toLowerCase();
+  return SUPPORT_MEDIA_MIME_BY_EXTENSION[extension] || '';
+}
+
+export function uploadSupportAttachment(file) {
+  const mime = supportAttachmentMime(file);
+  if (!mime) return Promise.reject(new Error('Поддерживаются JPG, PNG, GIF, WebP, MP4, MOV и WebM.'));
+  return requestJson('/api/support/upload', {
+    method: 'POST',
+    headers: {
+      'Content-Type': mime,
+      'X-Support-File-Type': mime,
+      'X-Support-File-Name': encodeURIComponent(String(file.name || 'файл').slice(0, 180)),
+      Accept: 'application/json',
+    },
+    body: file,
+  });
+}
+
+export function sendSupportMessage(message, attachments = []) {
   return requestJson('/api/support/messages', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({ message }),
+    body: JSON.stringify({ message, attachments: attachments.map((attachment) => attachment.id) }),
+  });
+}
+
+
+
+export function editSupportMessage(messageId, message) {
+  return requestJson('/api/support/edit', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ messageId, message }),
+  });
+}
+
+export function linkSupportTelegram(initData) {
+  return requestJson('/api/support/telegram-link', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ initData }),
   });
 }

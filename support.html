@@ -7,6 +7,7 @@
 <meta name="color-scheme" content="dark" />
 <meta name="description" content="Чат поддержки NOXEN." />
 <meta name="robots" content="noindex" />
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
 <title>Поддержка NOXEN</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230a0a0d'/%3E%3Cpath d='M18 46V18h7l14 18V18h7v28h-7L25 28v18z' fill='%23e9eaef'/%3E%3C/svg%3E" />
 <link rel="stylesheet" href="/css/app.css" />
@@ -15,6 +16,15 @@
 <div class="app support-app" id="app">
   <main class="viewport" id="supportRoot"></main>
 </div>
+<div class="intro-splash" id="introSplash" role="status" aria-label="NOXEN Support">
+  <canvas class="intro-splash__code" id="introCode" aria-hidden="true"></canvas>
+  <div class="intro-splash__content">
+    <div class="intro-splash__wordmark">NOXEN</div>
+    <div class="intro-splash__rule" aria-hidden="true"></div>
+    <div class="intro-splash__subtitle">Support</div>
+  </div>
+</div>
+<script src="/src/intro.js"></script>
 <script type="module" src="/src/support-page.js"></script>
 </body>
 </html>

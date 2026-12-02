@@ -36,6 +36,7 @@ let persistedUserKeys = {};
 let userKeyWriteQueue = Promise.resolve();
 initializeUserKeyStore();
 admin.initialize(DATA_DIR, userKeyEncryptionSecret);
+admin.setSupportTelegramBotToken(process.env.TELEGRAM_WELCOME_BOT_TOKEN || '');
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -860,6 +861,7 @@ server.listen(PORT, HOST, () => {
   );
   admin.setSupportNotifier(stopTelegramBot.notifySupport);
   stopWelcomeBot = telegramBot.startWelcomeBot(process.env.TELEGRAM_WELCOME_BOT_TOKEN || '', process.env.PUBLIC_APP_URL || '');
+  admin.setSupportUserNotifier(stopWelcomeBot.notifySupportReply);
 });
 
 for (const signal of ['SIGTERM', 'SIGINT']) {
