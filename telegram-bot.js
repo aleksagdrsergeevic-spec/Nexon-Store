@@ -66,9 +66,21 @@ function errorText(error) {
   return error && typeof error.message === 'string' ? error.message : 'Не удалось выполнить запрос к Noxen.';
 }
 
+function adminPanelUrl(value) {
+  try {
+    const url = new URL(String(value || '').trim());
+    if (url.protocol !== 'https:' || url.username || url.password) return '';
+    return url.origin + '/admin';
+  } catch (err) {
+    return '';
+  }
+}
+
 function startTelegramBot(token, packageService, adminUrl) {
-  if (typeof token !== 'string' || !token.trim()) return () => {};
-  const panelUrl = String(adminUrl || '').trim();
+  const stop = () => {};
+  stop.notifySupport = async () => {};
+  if (typeof token !== 'string' || !token.trim()) return stop;
+  const panelUrl = adminPanelUrl(adminUrl);
   const botToken = token.trim();
   let stopped = false;
   let offset = 0;
@@ -123,8 +135,24 @@ function startTelegramBot(token, packageService, adminUrl) {
   }
 
   function panelKeyboard() {
-    if (!/^https:\/\//i.test(panelUrl)) return undefined;
+    if (!panelUrl) return undefined;
     return { inline_keyboard: [[{ text: 'Открыть админ-панель', web_app: { url: panelUrl } }]] };
+  }
+
+  async function notifySupport(event) {
+    if (!panelUrl || !event || !/^support_[a-f0-9]{24}$/.test(String(event.chatId || ''))) return;
+    const chatUrl = panelUrl + '#support/' + event.chatId;
+    const ticket = Number.isSafeInteger(event.ticketNumber) ? 'Ticket#' + event.ticketNumber : 'Обращение в поддержку';
+    const title = String(event.title || ticket).replace(/[\x00-\x1f\x7f]+/g, ' ').slice(0, 100);
+    const message = event.kind === 'message'
+      ? String(event.message || '').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, ' ').slice(0, 3000)
+      : 'Пользователь открыл чат поддержки.';
+    const text = (event.kind === 'message' ? 'Новое сообщение пользователя' : 'Новое обращение в поддержку')
+      + '\n' + ticket + ' · ' + title + '\n\n' + message;
+    const replyMarkup = { inline_keyboard: [[{ text: 'Открыть чат', web_app: { url: chatUrl } }]] };
+    await Promise.all([...ALLOWED_ADMINS].map(async (adminId) => {
+      try { await sendMessage(adminId, text, replyMarkup); } catch (err) { /* admins must start the bot before receiving messages */ }
+    }));
   }
 
   function activationKeyboard(userId, chatId, code) {
@@ -423,11 +451,13 @@ function startTelegramBot(token, packageService, adminUrl) {
   }
 
   void poll();
-  return () => {
+  const stopBot = () => {
     stopped = true;
     for (const watcher of activationWatchers.values()) watcher.cancelled = true;
     activationWatchers.clear();
   };
+  stopBot.notifySupport = notifySupport;
+  return stopBot;
 }
 
 module.exports = { startTelegramBot };

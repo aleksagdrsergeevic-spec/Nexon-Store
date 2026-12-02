@@ -304,3 +304,27 @@ export function trimHistory(messages, budget = 12000, attachmentBudget = 26 * 10
   while (kept.length && kept[0].role !== 'user') kept.shift();
   return kept;
 }
+
+
+
+/* ---------------------------------------------------------- support chat -- */
+
+export function fetchSupportChat() {
+  return requestJson('/api/support/chat', { headers: { Accept: 'application/json' } });
+}
+
+export function sendSupportPresence(typing) {
+  return requestJson('/api/support/presence', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ typing: Boolean(typing) }),
+  });
+}
+
+export function sendSupportMessage(message) {
+  return requestJson('/api/support/messages', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ message }),
+  });
+}

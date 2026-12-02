@@ -21,6 +21,14 @@ let writeQueue = Promise.resolve();
 let packageEncryptionSecret = null;
 let packageTokenCreation = null;
 const packageCache = new Map();
+const supportRateLimits = new Map();
+const supportAdminPresence = new Map();
+const supportVisitorTyping = new Map();
+const supportVisitorPresenceSavedAt = new Map();
+const SUPPORT_ONLINE_WINDOW = 45 * 1000;
+const SUPPORT_TYPING_WINDOW = 15 * 1000;
+const SUPPORT_PRESENCE_SAVE_INTERVAL = 60 * 1000;
+let supportNotifier = async () => {};
 let packageRetryAfter = 0;
 
 const PACKAGES_API = 'https://noxen.us/stats/v1/packages';
@@ -50,7 +58,7 @@ function emptyNoxenPackages() {
 }
 
 function emptyDatabase() {
-  return { version: 1, keys: {}, requests: [], disabledKeys: {}, noxenPackages: emptyNoxenPackages() };
+  return { version: 1, keys: {}, requests: [], disabledKeys: {}, noxenPackages: emptyNoxenPackages(), supportChats: {}, supportNextTicket: 1001 };
 }
 
 function initialize(directory, encryptionSecret) {
@@ -61,6 +69,10 @@ function initialize(directory, encryptionSecret) {
   fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   try { fs.chmodSync(dataDir, 0o700); } catch (err) { /* VPS permissions may be managed externally */ }
   adminSessions.clear();
+  supportAdminPresence.clear();
+  supportVisitorTyping.clear();
+  supportVisitorPresenceSavedAt.clear();
+  let supportChatsChanged = false;
 
   try {
     const loaded = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
@@ -68,11 +80,61 @@ function initialize(directory, encryptionSecret) {
       || !Array.isArray(loaded.requests)
       || (loaded.disabledKeys !== undefined && (!loaded.disabledKeys || typeof loaded.disabledKeys !== 'object' || Array.isArray(loaded.disabledKeys)))
       || (loaded.adminSessions !== undefined && (!loaded.adminSessions || typeof loaded.adminSessions !== 'object' || Array.isArray(loaded.adminSessions)))
-      || (loaded.noxenPackages !== undefined && (!loaded.noxenPackages || typeof loaded.noxenPackages !== 'object' || Array.isArray(loaded.noxenPackages)))) {
+      || (loaded.noxenPackages !== undefined && (!loaded.noxenPackages || typeof loaded.noxenPackages !== 'object' || Array.isArray(loaded.noxenPackages)))
+      || (loaded.supportChats !== undefined && (!loaded.supportChats || typeof loaded.supportChats !== 'object' || Array.isArray(loaded.supportChats)))
+      || (loaded.supportNextTicket !== undefined && (!Number.isSafeInteger(loaded.supportNextTicket) || loaded.supportNextTicket < 1001))) {
       throw new Error('Неверный формат файла данных админ-панели');
     }
     loaded.disabledKeys = loaded.disabledKeys || {};
     loaded.noxenPackages = loaded.noxenPackages || emptyNoxenPackages();
+    if (loaded.supportChats === undefined || loaded.supportNextTicket === undefined) supportChatsChanged = true;
+    loaded.supportChats = loaded.supportChats || {};
+    const existingTickets = Object.values(loaded.supportChats)
+      .map((chat) => chat && chat.ticketNumber)
+      .filter((ticket) => Number.isSafeInteger(ticket) && ticket >= 1001);
+    const highestExistingTicket = existingTickets.reduce((highest, ticket) => Math.max(highest, ticket), 1000);
+    let nextMissingTicket = highestExistingTicket + 1;
+    const usedTickets = new Set();
+    const orderedChats = Object.entries(loaded.supportChats).sort((a, b) => ((a[1] && a[1].createdAt) || 0) - ((b[1] && b[1].createdAt) || 0));
+    for (const [id, chat] of orderedChats) {
+      if (!/^support_[a-f0-9]{24}$/.test(id) || !chat || chat.id !== id
+        || typeof chat.visitorHash !== 'string' || !/^[a-f0-9]{64}$/.test(chat.visitorHash)
+        || !Number.isSafeInteger(chat.createdAt) || !Number.isSafeInteger(chat.lastActivityAt)
+        || !Array.isArray(chat.messages)
+        || chat.messages.some((message) => !message || !/^(user|support)$/.test(message.sender)
+          || typeof message.text !== 'string' || message.text.length > 5000
+          || !Number.isSafeInteger(message.createdAt))) {
+        throw new Error('Неверный формат чата поддержки');
+      }
+      if (chat.ticketNumber !== undefined && (!Number.isSafeInteger(chat.ticketNumber) || chat.ticketNumber < 1001)) {
+        throw new Error('Неверный номер обращения в чате поддержки');
+      }
+      if (chat.ticketNumber === undefined) {
+        chat.ticketNumber = nextMissingTicket;
+        nextMissingTicket += 1;
+        supportChatsChanged = true;
+      }
+      if (usedTickets.has(chat.ticketNumber)) throw new Error('Повторяется номер обращения в чатах поддержки');
+      usedTickets.add(chat.ticketNumber);
+      if (chat.title === undefined) {
+        chat.title = 'Ticket#' + chat.ticketNumber;
+        supportChatsChanged = true;
+      }
+      if (typeof chat.title !== 'string' || !chat.title.trim() || chat.title.length > 80) {
+        throw new Error('Неверное название чата поддержки');
+      }
+      chat.lastAdminReadAt = Number.isSafeInteger(chat.lastAdminReadAt) ? chat.lastAdminReadAt : 0;
+      chat.lastUserReadAt = Number.isSafeInteger(chat.lastUserReadAt) ? chat.lastUserReadAt : chat.createdAt;
+      if (!Number.isSafeInteger(chat.lastVisitorSeenAt) || chat.lastVisitorSeenAt < 0) {
+        chat.lastVisitorSeenAt = 0;
+        supportChatsChanged = true;
+      }
+      if (chat.lastVisitorSeenAt > 0) supportVisitorPresenceSavedAt.set(id, chat.lastVisitorSeenAt);
+    }
+    const maxTicket = Array.from(usedTickets).reduce((highest, ticket) => Math.max(highest, ticket), 1000);
+    const nextTicket = Math.max(1001, maxTicket + 1, loaded.supportNextTicket || 1001);
+    if (loaded.supportNextTicket !== nextTicket) supportChatsChanged = true;
+    loaded.supportNextTicket = nextTicket;
     if (loaded.noxenPackages.tokenRecord !== null && loaded.noxenPackages.tokenRecord !== undefined) {
       const record = loaded.noxenPackages.tokenRecord;
       if (!record || typeof record.iv !== 'string' || typeof record.authTag !== 'string' || typeof record.ciphertext !== 'string') {
@@ -88,6 +150,7 @@ function initialize(directory, encryptionSecret) {
         adminSessions.set(id, { expiresAt: session.expiresAt });
       }
     }
+    if (supportChatsChanged) void persist();
   } catch (err) {
     if (err.code === 'ENOENT') database = emptyDatabase();
     else throw new Error('Не удалось загрузить данные админ-панели: ' + err.message);
@@ -501,11 +564,246 @@ function adminSession(req) {
   if (!session || session.expiresAt <= Date.now()) {
     if (session) {
       adminSessions.delete(id);
+      supportAdminPresence.delete(id);
       void persist();
     }
     return null;
   }
   return session;
+}
+
+function setSupportCookie(req, res, value) {
+  const parts = ['noxen_support_sid=' + value, 'Path=/', 'HttpOnly', 'SameSite=Strict', 'Max-Age=' + (365 * 24 * 60 * 60)];
+  if (secureRequest(req)) parts.push('Secure');
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function setSupportNotifier(notifier) {
+  supportNotifier = typeof notifier === 'function' ? notifier : async () => {};
+}
+
+function notifySupport(kind, chat, message = '') {
+  if (supportStatusForUser(chat.id).online) return;
+  const event = {
+    kind,
+    chatId: chat.id,
+    ticketNumber: chat.ticketNumber,
+    title: chat.title,
+    message,
+  };
+  void Promise.resolve().then(() => {
+    if (!supportStatusForUser(chat.id).online) return supportNotifier(event);
+    return undefined;
+  }).catch(() => {});
+}
+
+function supportAdminPresenceId(req, previewAccess) {
+  const sessionId = adminSessionId(req);
+  if (sessionId) return sessionId;
+  if (!previewAccess) return '';
+  const fingerprint = [req.headers.host || '', req.socket.remoteAddress || '', req.headers['user-agent'] || ''].join('\n');
+  return 'preview_' + crypto.createHash('sha256').update(fingerprint).digest('hex');
+}
+
+function supportStatusForUser(chatId) {
+  const now = Date.now();
+  const admins = [];
+  for (const [id, presence] of supportAdminPresence) {
+    if (!presence || now - presence.lastSeenAt > SUPPORT_ONLINE_WINDOW) {
+      supportAdminPresence.delete(id);
+      continue;
+    }
+    admins.push(presence);
+  }
+  for (const [id, expiresAt] of supportVisitorTyping) {
+    if (expiresAt <= now) supportVisitorTyping.delete(id);
+  }
+  return {
+    online: admins.length > 0,
+    typing: admins.some((presence) => presence.typingChatId === chatId && presence.typingUntil > now),
+  };
+}
+
+function visitorStatusForAdmin(chat) {
+  const now = Date.now();
+  const lastSeenAt = Number.isSafeInteger(chat.lastVisitorSeenAt) ? chat.lastVisitorSeenAt : 0;
+  const typingUntil = supportVisitorTyping.get(chat.id) || 0;
+  if (typingUntil <= now) supportVisitorTyping.delete(chat.id);
+  const online = lastSeenAt > 0 && now - lastSeenAt <= SUPPORT_ONLINE_WINDOW;
+  return { online, typing: online && typingUntil > now, lastSeenAt };
+}
+
+function touchSupportVisitor(chat, typing) {
+  const now = Date.now();
+  chat.lastVisitorSeenAt = now;
+  if (typing === true) supportVisitorTyping.set(chat.id, now + SUPPORT_TYPING_WINDOW);
+  else if (typing === false) supportVisitorTyping.delete(chat.id);
+  for (const [chatId, expiresAt] of supportVisitorTyping) {
+    if (expiresAt <= now) supportVisitorTyping.delete(chatId);
+  }
+  const lastSavedAt = supportVisitorPresenceSavedAt.get(chat.id) || 0;
+  if (now - lastSavedAt >= SUPPORT_PRESENCE_SAVE_INTERVAL) {
+    supportVisitorPresenceSavedAt.set(chat.id, now);
+    void persist();
+  }
+}
+
+function supportChatPayload(chat) {
+  return {
+    chatId: chat.id,
+    ticketNumber: chat.ticketNumber,
+    title: chat.title,
+    createdAt: chat.createdAt,
+    lastActivityAt: chat.lastActivityAt,
+    messages: chat.messages.map((message) => ({
+      id: message.id,
+      sender: message.sender,
+      text: message.text,
+      createdAt: message.createdAt,
+    })),
+  };
+}
+
+function summarizeSupportChat(chat) {
+  const lastMessage = chat.messages[chat.messages.length - 1] || null;
+  return {
+    chatId: chat.id,
+    ticketNumber: chat.ticketNumber,
+    title: chat.title,
+    createdAt: chat.createdAt,
+    lastActivityAt: chat.lastActivityAt,
+    messageCount: chat.messages.length,
+    unreadCount: chat.messages.filter((message) => message.sender === 'user' && message.createdAt > chat.lastAdminReadAt).length,
+    lastMessage: lastMessage ? {
+      sender: lastMessage.sender,
+      text: lastMessage.text.slice(0, 180),
+      createdAt: lastMessage.createdAt,
+    } : null,
+  };
+}
+
+async function ensureSupportChat(req, res) {
+  let visitorToken = cookieValue(req, 'noxen_support_sid');
+  const hasValidToken = /^[a-f0-9]{64}$/.test(visitorToken);
+  let visitorHash = hasValidToken ? crypto.createHash('sha256').update(visitorToken).digest('hex') : '';
+  let chat = visitorHash
+    ? Object.values(database.supportChats).find((item) => item.visitorHash === visitorHash)
+    : null;
+  let created = false;
+  if (!chat) {
+    visitorToken = crypto.randomBytes(32).toString('hex');
+    visitorHash = crypto.createHash('sha256').update(visitorToken).digest('hex');
+    const now = Date.now();
+    const id = 'support_' + crypto.randomBytes(12).toString('hex');
+    const ticketNumber = database.supportNextTicket;
+    database.supportNextTicket = ticketNumber + 1;
+    chat = {
+      id,
+      ticketNumber,
+      title: 'Ticket#' + ticketNumber,
+      visitorHash,
+      createdAt: now,
+      lastActivityAt: now,
+      lastAdminReadAt: 0,
+      lastUserReadAt: now,
+      lastVisitorSeenAt: now,
+      messages: [],
+    };
+    database.supportChats[id] = chat;
+    if (!await persist()) {
+      delete database.supportChats[id];
+      database.supportNextTicket = ticketNumber;
+      return { error: 'Не удалось создать чат поддержки.' };
+    }
+    supportVisitorPresenceSavedAt.set(id, now);
+    setSupportCookie(req, res, visitorToken);
+    created = true;
+    notifySupport('opened', chat);
+  }
+  touchSupportVisitor(chat);
+  const latestSupportReply = chat.messages.reduce((latest, message) => message.sender === 'support' ? Math.max(latest, message.createdAt) : latest, 0);
+  if (latestSupportReply > chat.lastUserReadAt) {
+    chat.lastUserReadAt = Date.now();
+    if (!await persist()) return { error: 'Не удалось обновить чат поддержки.' };
+  }
+  return { chat, created };
+}
+
+function supportRateLimit(visitorHash) {
+  const now = Date.now();
+  for (const [key, value] of supportRateLimits) {
+    if (value.resetAt <= now) supportRateLimits.delete(key);
+  }
+  let limit = supportRateLimits.get(visitorHash);
+  if (!limit || limit.resetAt <= now) {
+    limit = { count: 0, resetAt: now + 60000 };
+    supportRateLimits.set(visitorHash, limit);
+  }
+  if (limit.count >= 20) return Math.max(1000, limit.resetAt - now);
+  limit.count += 1;
+  return 0;
+}
+
+async function handleSupport(req, res, pathname) {
+  if (pathname === '/api/support/chat') {
+    if (req.method !== 'GET') return sendJson(res, 405, { error: { message: 'Нужен GET' } });
+    const result = await ensureSupportChat(req, res);
+    if (result.error) return sendJson(res, 500, { error: { message: result.error } });
+    return sendJson(res, 200, {
+      created: result.created,
+      chat: supportChatPayload(result.chat),
+      support: supportStatusForUser(result.chat.id),
+    });
+  }
+
+  if (pathname === '/api/support/presence') {
+    if (req.method !== 'POST') return sendJson(res, 405, { error: { message: 'Нужен POST' } });
+    if (!sameOrigin(req)) return sendJson(res, 403, { error: { message: 'Недопустимый источник запроса' } });
+    let body;
+    try { body = await readBody(req); } catch (err) { return sendJson(res, 400, { error: { message: 'Некорректный запрос' } }); }
+    if (typeof body.typing !== 'boolean') return sendJson(res, 400, { error: { message: 'Некорректный статус присутствия.' } });
+    const visitorToken = cookieValue(req, 'noxen_support_sid');
+    if (!/^[a-f0-9]{64}$/.test(visitorToken)) return sendJson(res, 401, { error: { message: 'Чат не найден. Откройте поддержку ещё раз.' } });
+    const visitorHash = crypto.createHash('sha256').update(visitorToken).digest('hex');
+    const chat = Object.values(database.supportChats).find((item) => item.visitorHash === visitorHash);
+    if (!chat) return sendJson(res, 401, { error: { message: 'Чат не найден. Откройте поддержку ещё раз.' } });
+    touchSupportVisitor(chat, body.typing);
+    return sendJson(res, 200, { support: supportStatusForUser(chat.id) });
+  }
+
+  if (pathname === '/api/support/messages') {
+    if (req.method !== 'POST') return sendJson(res, 405, { error: { message: 'Нужен POST' } });
+    if (!sameOrigin(req)) return sendJson(res, 403, { error: { message: 'Недопустимый источник запроса' } });
+    let body;
+    try { body = await readBody(req); } catch (err) { return sendJson(res, 400, { error: { message: 'Некорректный запрос' } }); }
+    const text = typeof body.message === 'string' ? body.message.trim() : '';
+    if (!text || text.length > 5000) return sendJson(res, 400, { error: { message: 'Сообщение должно содержать от 1 до 5000 символов.' } });
+    const visitorToken = cookieValue(req, 'noxen_support_sid');
+    if (!/^[a-f0-9]{64}$/.test(visitorToken)) return sendJson(res, 401, { error: { message: 'Чат не найден. Откройте поддержку ещё раз.' } });
+    const visitorHash = crypto.createHash('sha256').update(visitorToken).digest('hex');
+    const chat = Object.values(database.supportChats).find((item) => item.visitorHash === visitorHash);
+    if (!chat) return sendJson(res, 401, { error: { message: 'Чат не найден. Откройте поддержку ещё раз.' } });
+    const retryAfterMs = supportRateLimit(visitorHash);
+    if (retryAfterMs) return sendJson(res, 429, { error: { message: 'Слишком много сообщений. Подождите немного.' }, retryAfterMs });
+    const now = Date.now();
+    const previousLastVisitorSeenAt = chat.lastVisitorSeenAt;
+    const message = { id: crypto.randomBytes(12).toString('hex'), sender: 'user', text, createdAt: now };
+    chat.messages.push(message);
+    chat.lastActivityAt = now;
+    chat.lastVisitorSeenAt = now;
+    if (!await persist()) {
+      chat.messages.pop();
+      chat.lastActivityAt = chat.messages.length ? chat.messages[chat.messages.length - 1].createdAt : chat.createdAt;
+      chat.lastVisitorSeenAt = previousLastVisitorSeenAt;
+      return sendJson(res, 500, { error: { message: 'Не удалось сохранить сообщение. Попробуйте ещё раз.' } });
+    }
+    touchSupportVisitor(chat, false);
+    supportVisitorPresenceSavedAt.set(chat.id, now);
+    notifySupport('message', chat, text);
+    return sendJson(res, 200, { chat: supportChatPayload(chat), support: supportStatusForUser(chat.id) });
+  }
+
+  return sendJson(res, 404, { error: { message: 'Неизвестный маршрут поддержки' } });
 }
 
 function passwordMatches(candidate) {
@@ -673,7 +971,10 @@ async function handle(req, res, pathname, activeKeyIds = [], revokeUserKey = nul
 
     const now = Date.now();
     for (const [sessionId, session] of adminSessions) {
-      if (session.expiresAt <= now) adminSessions.delete(sessionId);
+      if (session.expiresAt <= now) {
+        adminSessions.delete(sessionId);
+        supportAdminPresence.delete(sessionId);
+      }
     }
     const id = crypto.randomBytes(32).toString('hex');
     adminSessions.set(id, { expiresAt: now + ADMIN_TTL });
@@ -692,16 +993,18 @@ async function handle(req, res, pathname, activeKeyIds = [], revokeUserKey = nul
     const id = adminSessionId(req);
     if (id) {
       adminSessions.delete(id);
+      supportAdminPresence.delete(id);
       await persist();
     }
     setAdminCookie(req, res, '', true);
     return sendJson(res, 200, { authenticated: false });
   }
 
-  const getRoutes = ['/api/admin/dashboard', '/api/admin/packages/code'];
+  const getRoutes = ['/api/admin/dashboard', '/api/admin/packages/code', '/api/admin/support/list'];
   const postRoutes = [
     '/api/admin/key-search', '/api/admin/chat-history', '/api/admin/key-status',
     '/api/admin/packages/check', '/api/admin/packages/list', '/api/admin/packages/item',
+    '/api/admin/support/chat', '/api/admin/support/reply', '/api/admin/support/rename', '/api/admin/support/presence',
   ];
   if (!getRoutes.includes(pathname) && !postRoutes.includes(pathname)) {
     return sendJson(res, 404, { error: { message: 'Неизвестный маршрут админ-панели' } });
@@ -722,6 +1025,101 @@ async function handle(req, res, pathname, activeKeyIds = [], revokeUserKey = nul
     }
     return sendJson(res, 502, { error: { message: error && error.message || 'Не удалось получить данные пакетов Noxen.' } });
   };
+
+  if (pathname === '/api/admin/support/presence') {
+    let body;
+    try { body = await readBody(req); } catch (err) { return sendJson(res, 400, { error: { message: 'Некорректный запрос' } }); }
+    if (typeof body.chatId !== 'string' || typeof body.typing !== 'boolean'
+      || (body.active !== undefined && typeof body.active !== 'boolean')) {
+      return sendJson(res, 400, { error: { message: 'Некорректный статус присутствия.' } });
+    }
+    const chatId = body.chatId;
+    if (body.typing && !chatId) return sendJson(res, 400, { error: { message: 'Выберите чат для статуса печати.' } });
+    if (chatId && (!/^support_[a-f0-9]{24}$/.test(chatId) || !database.supportChats[chatId])) {
+      return sendJson(res, 404, { error: { message: 'Чат поддержки не найден.' } });
+    }
+    const presenceId = supportAdminPresenceId(req, previewAccess);
+    if (!presenceId) return sendJson(res, 401, { error: { message: 'Войдите в админ-панель.' } });
+    if (body.active === false) {
+      supportAdminPresence.delete(presenceId);
+      return sendJson(res, 200, { ok: true });
+    }
+    const now = Date.now();
+    supportAdminPresence.set(presenceId, {
+      lastSeenAt: now,
+      typingChatId: body.typing ? chatId : '',
+      typingUntil: body.typing ? now + SUPPORT_TYPING_WINDOW : 0,
+    });
+    return sendJson(res, 200, { ok: true });
+  }
+
+  if (pathname === '/api/admin/support/list') {
+    const chats = Object.values(database.supportChats)
+      .map(summarizeSupportChat)
+      .sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+    return sendJson(res, 200, { chats });
+  }
+
+  if (pathname === '/api/admin/support/chat') {
+    let body;
+    try { body = await readBody(req); } catch (err) { return sendJson(res, 400, { error: { message: 'Некорректный запрос' } }); }
+    const chatId = typeof body.chatId === 'string' ? body.chatId : '';
+    const chat = database.supportChats[chatId];
+    if (!/^support_[a-f0-9]{24}$/.test(chatId) || !chat) return sendJson(res, 404, { error: { message: 'Чат поддержки не найден.' } });
+    const hasUnread = chat.messages.some((message) => message.sender === 'user' && message.createdAt > chat.lastAdminReadAt);
+    if (hasUnread) {
+      chat.lastAdminReadAt = Date.now();
+      if (!await persist()) return sendJson(res, 500, { error: { message: 'Не удалось сохранить статус чата.' } });
+    }
+    return sendJson(res, 200, { chat: supportChatPayload(chat), visitor: visitorStatusForAdmin(chat) });
+  }
+
+  if (pathname === '/api/admin/support/rename') {
+    let body;
+    try { body = await readBody(req); } catch (err) { return sendJson(res, 400, { error: { message: 'Некорректный запрос' } }); }
+    const chatId = typeof body.chatId === 'string' ? body.chatId : '';
+    const title = typeof body.title === 'string' ? body.title.trim() : '';
+    const chat = database.supportChats[chatId];
+    if (!/^support_[a-f0-9]{24}$/.test(chatId) || !chat) return sendJson(res, 404, { error: { message: 'Чат поддержки не найден.' } });
+    if (!title || title.length > 80) return sendJson(res, 400, { error: { message: 'Название должно содержать от 1 до 80 символов.' } });
+    const previousTitle = chat.title;
+    chat.title = title;
+    if (!await persist()) {
+      chat.title = previousTitle;
+      return sendJson(res, 500, { error: { message: 'Не удалось сохранить название чата.' } });
+    }
+    return sendJson(res, 200, { chat: supportChatPayload(chat) });
+  }
+
+  if (pathname === '/api/admin/support/reply') {
+    let body;
+    try { body = await readBody(req); } catch (err) { return sendJson(res, 400, { error: { message: 'Некорректный запрос' } }); }
+    const chatId = typeof body.chatId === 'string' ? body.chatId : '';
+    const text = typeof body.message === 'string' ? body.message.trim() : '';
+    const chat = database.supportChats[chatId];
+    if (!/^support_[a-f0-9]{24}$/.test(chatId) || !chat) return sendJson(res, 404, { error: { message: 'Чат поддержки не найден.' } });
+    if (!text || text.length > 5000) return sendJson(res, 400, { error: { message: 'Сообщение должно содержать от 1 до 5000 символов.' } });
+    const now = Date.now();
+    const presence = supportAdminPresence.get(supportAdminPresenceId(req, previewAccess));
+    if (presence && presence.typingChatId === chatId) {
+      presence.typingChatId = '';
+      presence.typingUntil = 0;
+      presence.lastSeenAt = now;
+    }
+    const previousLastActivityAt = chat.lastActivityAt;
+    const previousLastAdminReadAt = chat.lastAdminReadAt;
+    const message = { id: crypto.randomBytes(12).toString('hex'), sender: 'support', text, createdAt: now };
+    chat.messages.push(message);
+    chat.lastActivityAt = now;
+    chat.lastAdminReadAt = now;
+    if (!await persist()) {
+      chat.messages.pop();
+      chat.lastActivityAt = previousLastActivityAt;
+      chat.lastAdminReadAt = previousLastAdminReadAt;
+      return sendJson(res, 500, { error: { message: 'Не удалось сохранить ответ поддержки.' } });
+    }
+    return sendJson(res, 200, { chat: supportChatPayload(chat) });
+  }
 
   if (pathname === '/api/admin/packages/code') {
     try {
@@ -839,6 +1237,8 @@ async function handle(req, res, pathname, activeKeyIds = [], revokeUserKey = nul
 
 module.exports = {
   initialize,
+  setSupportNotifier,
+  handleSupport,
   packages: {
     ensureCode: ensurePackagesCode,
     checkActivation: checkPackagesActivation,

@@ -30,7 +30,12 @@
   </section>
 
   <section class="dashboard hidden" id="dashboard">
-    <div class="summary-grid" id="summary"></div>
+    <nav class="admin-tabs" aria-label="Разделы админ-панели">
+      <button class="admin-tab is-active" id="overviewTabButton" type="button" data-admin-tab="overview">Обзор</button>
+      <button class="admin-tab" id="supportTabButton" type="button" data-admin-tab="support">Support <span class="support-unread-badge hidden" id="supportUnreadBadge">0</span></button>
+    </nav>
+    <div id="overviewPanel">
+      <div class="summary-grid" id="summary"></div>
 
     <section class="panel section-panel packages-panel" id="packagesPanel">
       <div class="section-heading">
@@ -120,6 +125,43 @@
             <div class="chat-turn-list" id="chatTurnList"></div>
           </section>
         </div>
+      </div>
+    </section>
+    </div>
+
+    <section class="panel section-panel support-panel hidden" id="supportPanel">
+      <div class="section-heading">
+        <div><h2>Support</h2><p class="section-note">Все обращения пользователей в отдельных чатах.</p></div>
+        <button class="button quiet" id="supportRefreshButton" type="button">Обновить</button>
+      </div>
+      <div class="support-inbox" id="supportInbox">
+        <aside class="support-list-panel">
+          <h3>Обращения</h3>
+          <div class="support-admin-chat-list" id="supportChatList" aria-live="polite"></div>
+          <p class="empty hidden" id="emptySupportChats">Новых обращений пока нет</p>
+          <p class="support-list-error" id="supportListError" role="status"></p>
+        </aside>
+        <section class="support-chat-panel" id="supportChatPanel">
+          <div class="support-admin-chat-heading">
+            <button class="button support-back-to-list" id="backSupportListButton" type="button">Все чаты</button>
+            <div class="support-admin-heading-copy"><h3 id="supportChatTitle">Выберите обращение</h3><p class="muted" id="supportChatMeta">Переписка появится здесь</p><p class="support-visitor-presence muted" id="supportVisitorPresence">Статус пользователя неизвестен</p></div>
+            <button class="button support-rename-toggle" id="editSupportTitleButton" type="button" disabled>Изменить название</button>
+          </div>
+          <form class="support-rename-form hidden" id="supportRenameForm">
+            <input id="supportRenameInput" type="text" maxlength="80" autocomplete="off" placeholder="Название обращения" aria-label="Название обращения" required>
+            <button class="button primary" id="saveSupportTitleButton" type="submit">Сохранить</button>
+            <button class="button" id="cancelSupportRenameButton" type="button">Отмена</button>
+            <p class="message" id="supportRenameMessage" role="status" aria-live="polite"></p>
+          </form>
+          <div class="support-admin-messages" id="supportAdminMessages" role="log" aria-live="polite">
+            <p class="empty" id="supportSelectHint">Выберите чат слева, чтобы прочитать переписку.</p>
+          </div>
+          <form class="support-reply-form hidden" id="supportReplyForm">
+            <textarea id="supportReplyInput" rows="2" maxlength="5000" placeholder="Ответ пользователю…" aria-label="Ответ пользователю"></textarea>
+            <button class="button primary" id="supportReplyButton" type="submit">Отправить ответ</button>
+            <p class="message" id="supportReplyMessage" role="status" aria-live="polite"></p>
+          </form>
+        </section>
       </div>
     </section>
   </section>

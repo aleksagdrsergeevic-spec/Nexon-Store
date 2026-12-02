@@ -11,6 +11,14 @@ let packageStatuses = new Set();
 let packagePollingTimer = null;
 let packagePollingDeadline = 0;
 let packageActivationInFlight = false;
+let supportPollTimer = null;
+let supportPresenceTimer = null;
+let supportTypingTimer = null;
+let supportAdminTyping = false;
+let supportSelectedId = '';
+let supportChatRequest = 0;
+let supportListInFlight = false;
+let adminTab = 'overview';
 
 function formatNumber(value) {
   return value === null || value === undefined ? '—' : Number(value).toLocaleString('ru-RU');
@@ -30,6 +38,15 @@ function node(tag, className, text) {
 
 function showLogin(message = '') {
   stopPackagePolling();
+  if (supportPollTimer) clearInterval(supportPollTimer);
+  if (supportPresenceTimer) clearInterval(supportPresenceTimer);
+  if (supportTypingTimer) clearTimeout(supportTypingTimer);
+  supportPollTimer = null;
+  supportPresenceTimer = null;
+  supportTypingTimer = null;
+  supportAdminTyping = false;
+  supportSelectedId = '';
+  supportChatRequest += 1;
   $('loginView').classList.remove('hidden');
   $('dashboard').classList.add('hidden');
   $('logoutButton').classList.add('hidden');
@@ -40,6 +57,7 @@ function showLogin(message = '') {
 function showDashboard(previewAccess = false) {
   $('loginView').classList.add('hidden');
   $('dashboard').classList.remove('hidden');
+  setAdminTab('overview');
   $('logoutButton').classList.toggle('hidden', previewAccess);
   $('refreshButton').classList.remove('hidden');
 }
@@ -175,11 +193,225 @@ async function loadDashboard() {
   renderSummary(dashboard.totals);
 }
 
+function setAdminTab(tab) {
+  adminTab = tab === 'support' ? 'support' : 'overview';
+  $('overviewPanel').classList.toggle('hidden', adminTab !== 'overview');
+  $('supportPanel').classList.toggle('hidden', adminTab !== 'support');
+  $('overviewTabButton').classList.toggle('is-active', adminTab === 'overview');
+  $('supportTabButton').classList.toggle('is-active', adminTab === 'support');
+  $('overviewTabButton').setAttribute('aria-pressed', String(adminTab === 'overview'));
+  $('supportTabButton').setAttribute('aria-pressed', String(adminTab === 'support'));
+  if (adminTab === 'support') void loadSupportList(true);
+}
+
+function renderSupportMessages(messages, forceBottom = false) {
+  const target = $('supportAdminMessages');
+  const nearBottom = target.scrollHeight - target.scrollTop - target.clientHeight < 90;
+  target.replaceChildren();
+  if (!messages.length) {
+    target.appendChild(node('p', 'empty', 'Пользователь ещё не отправил сообщение.'));
+    return;
+  }
+  for (const message of messages) {
+    const isTeam = message.sender === 'support';
+    const bubble = node('article', 'support-admin-message' + (isTeam ? ' support-admin-message--team' : ''));
+    bubble.append(
+      node('div', 'support-admin-message-sender', isTeam ? 'Поддержка' : 'Пользователь'),
+      node('div', 'support-admin-message-text', message.text),
+    );
+    const time = node('time', '', formatDate(message.createdAt));
+    time.dateTime = new Date(message.createdAt).toISOString();
+    bubble.appendChild(time);
+    target.appendChild(bubble);
+  }
+  if (forceBottom || nearBottom) target.scrollTop = target.scrollHeight;
+}
+
+function renderSupportList(chats) {
+  const list = $('supportChatList');
+  list.replaceChildren();
+  let unreadTotal = 0;
+  for (const chat of chats) {
+    unreadTotal += chat.unreadCount || 0;
+    const button = node('button', 'support-admin-choice' + (chat.chatId === supportSelectedId ? ' selected' : ''));
+    button.type = 'button';
+    button.dataset.chatId = chat.chatId;
+    button.appendChild(node('div', 'support-admin-choice-head'));
+    const head = button.firstChild;
+    head.appendChild(node('span', 'support-admin-choice-title', chat.title || 'Ticket#' + chat.ticketNumber));
+    if (chat.unreadCount) head.appendChild(node('span', 'support-unread-count', formatNumber(chat.unreadCount)));
+    button.append(
+      node('span', 'support-admin-choice-preview', chat.lastMessage ? (chat.lastMessage.sender === 'support' ? 'Поддержка: ' : 'Пользователь: ') + chat.lastMessage.text : 'Пока нет сообщений'),
+      node('span', 'support-admin-choice-date', 'Ticket#' + chat.ticketNumber + ' · ' + formatDate(chat.lastActivityAt) + ' · ' + formatNumber(chat.messageCount) + ' сообщ.'),
+    );
+    button.addEventListener('click', () => selectSupportChat(chat.chatId));
+    list.appendChild(button);
+  }
+  $('emptySupportChats').classList.toggle('hidden', chats.length > 0);
+  const badge = $('supportUnreadBadge');
+  badge.textContent = unreadTotal > 99 ? '99+' : String(unreadTotal);
+  badge.classList.toggle('hidden', unreadTotal === 0);
+}
+
+async function loadSupportList(silent = false) {
+  if (supportListInFlight) return [];
+  supportListInFlight = true;
+  try {
+    const data = await api('/api/admin/support/list');
+    const chats = Array.isArray(data.chats) ? data.chats : [];
+    renderSupportList(chats);
+    $('supportListError').textContent = '';
+    return chats;
+  } catch (error) {
+    if (error.status === 401) showLogin('Сессия завершилась. Войдите снова.');
+    else if (!silent) $('supportListError').textContent = error.message;
+    return [];
+  } finally {
+    supportListInFlight = false;
+  }
+}
+
+function renderVisitorPresence(visitor = {}) {
+  const target = $('supportVisitorPresence');
+  const online = Boolean(visitor.online);
+  const typing = Boolean(visitor.typing && online);
+  target.replaceChildren();
+  if (online) {
+    target.appendChild(node('span', '', 'Пользователь в сети'));
+    if (typing) target.appendChild(node('span', 'support-typing-indicator', '• Печатает'));
+  } else if (Number.isSafeInteger(visitor.lastSeenAt) && visitor.lastSeenAt > 0) {
+    target.textContent = 'Пользователь не в сети · был в сети ' + formatDate(visitor.lastSeenAt);
+  } else {
+    target.textContent = 'Пользователь не в сети';
+  }
+  target.classList.toggle('is-online', online);
+}
+
+async function loadSupportChat(chatId, forceBottom = false) {
+  const requestId = ++supportChatRequest;
+  try {
+    const data = await api('/api/admin/support/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chatId }),
+    });
+    if (requestId !== supportChatRequest || supportSelectedId !== chatId) return;
+    const chat = data.chat;
+    $('supportChatTitle').textContent = chat.title || 'Ticket#' + chat.ticketNumber;
+    $('supportChatMeta').textContent = 'Ticket#' + chat.ticketNumber + ' · ' + formatDate(chat.createdAt) + ' · ' + formatNumber(chat.messages.length) + ' сообщений';
+    renderVisitorPresence(data.visitor);
+    $('editSupportTitleButton').disabled = false;
+    if ($('supportRenameForm').classList.contains('hidden')) $('supportRenameInput').value = chat.title || 'Ticket#' + chat.ticketNumber;
+    $('supportReplyForm').classList.remove('hidden');
+    $('supportReplyMessage').textContent = '';
+    renderSupportMessages(chat.messages || [], forceBottom);
+    await loadSupportList(true);
+  } catch (error) {
+    if (requestId !== supportChatRequest) return;
+    if (error.status === 401) return showLogin('Сессия завершилась. Войдите снова.');
+    $('supportChatMeta').textContent = error.message;
+  }
+}
+
+function updateAdminSupportPresence(typing = supportAdminTyping, active = document.visibilityState !== 'hidden') {
+  return api('/api/admin/support/presence', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ chatId: supportSelectedId, typing: Boolean(typing), active: Boolean(active) }),
+  }).catch((error) => {
+    if (error.status === 401) showLogin('Сессия завершилась. Войдите снова.');
+  });
+}
+
+function setAdminTyping(typing) {
+  if (supportTypingTimer) clearTimeout(supportTypingTimer);
+  supportTypingTimer = null;
+  if (supportAdminTyping !== typing) {
+    supportAdminTyping = typing;
+    void updateAdminSupportPresence(typing);
+  }
+  if (typing) supportTypingTimer = window.setTimeout(() => setAdminTyping(false), 4000);
+}
+
+function releaseAdminSupportPresence() {
+  if (!supportPresenceTimer) return;
+  const body = new Blob([JSON.stringify({ chatId: '', typing: false, active: false })], { type: 'application/json' });
+  if (navigator.sendBeacon && navigator.sendBeacon('/api/admin/support/presence', body)) return;
+  void fetch('/api/admin/support/presence', {
+    method: 'POST',
+    credentials: 'same-origin',
+    keepalive: true,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ chatId: '', typing: false, active: false }),
+  }).catch(() => {});
+}
+
+function selectSupportChat(chatId) {
+  setAdminTyping(false);
+  supportSelectedId = chatId;
+  $('supportInbox').classList.add('is-chat-open');
+  $('supportChatPanel').classList.add('is-open');
+  $('supportChatTitle').textContent = 'Загрузка чата…';
+  $('supportChatMeta').textContent = '';
+  $('supportVisitorPresence').textContent = 'Проверяем статус пользователя…';
+  $('supportVisitorPresence').classList.remove('is-online');
+  $('editSupportTitleButton').disabled = true;
+  $('supportRenameForm').classList.add('hidden');
+  $('supportReplyForm').classList.remove('hidden');
+  document.querySelectorAll('.support-admin-choice').forEach((button) => {
+    button.classList.toggle('selected', button.dataset.chatId === chatId);
+  });
+  void loadSupportChat(chatId, true);
+}
+
+function startSupportPolling() {
+  if (supportPollTimer) clearInterval(supportPollTimer);
+  if (supportPresenceTimer) clearInterval(supportPresenceTimer);
+  supportAdminTyping = false;
+  void updateAdminSupportPresence(false);
+  supportPresenceTimer = window.setInterval(() => {
+    const active = document.visibilityState !== 'hidden';
+    void updateAdminSupportPresence(active && supportAdminTyping, active);
+  }, 10000);
+  supportPollTimer = window.setInterval(() => {
+    if (document.visibilityState === 'hidden') return;
+    void loadSupportList(true);
+    if (adminTab === 'support' && supportSelectedId) void loadSupportChat(supportSelectedId);
+  }, 10000);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!supportPresenceTimer) return;
+  const active = document.visibilityState !== 'hidden';
+  if (!active) {
+    if (supportTypingTimer) clearTimeout(supportTypingTimer);
+    supportTypingTimer = null;
+    supportAdminTyping = false;
+  }
+  void updateAdminSupportPresence(active && supportAdminTyping, active);
+});
+window.addEventListener('pagehide', releaseAdminSupportPresence);
+window.addEventListener('pageshow', () => {
+  if (supportPresenceTimer && document.visibilityState !== 'hidden') void updateAdminSupportPresence(supportAdminTyping, true);
+});
+
+function supportChatIdFromHash() {
+  const match = /^#support\/(support_[a-f0-9]{24})$/.exec(window.location.hash);
+  return match ? match[1] : '';
+}
+
 async function enterDashboard(previewAccess = false) {
   showDashboard(previewAccess);
+  startSupportPolling();
   try {
     await loadDashboard();
     await initializePackageManager();
+    const chats = await loadSupportList(true);
+    const linkedChatId = supportChatIdFromHash();
+    if (linkedChatId) {
+      setAdminTab('support');
+      if (chats.some((chat) => chat.chatId === linkedChatId)) selectSupportChat(linkedChatId);
+    }
   } catch (error) {
     if (error.status === 401) return showLogin('Сессия завершилась. Войдите снова.');
     $('keySearchMessage').textContent = error.message;
@@ -509,6 +741,86 @@ $('nextPackagesPage').addEventListener('click', () => {
 $('backToPackagesButton').addEventListener('click', showPackageListView);
 $('refreshPackageDetailsButton').addEventListener('click', () => loadPackageDetails(packageCurrentId, true));
 
+$('overviewTabButton').addEventListener('click', () => setAdminTab('overview'));
+$('supportTabButton').addEventListener('click', () => setAdminTab('support'));
+$('supportRefreshButton').addEventListener('click', () => {
+  void loadSupportList(false);
+  if (supportSelectedId) void loadSupportChat(supportSelectedId);
+});
+$('backSupportListButton').addEventListener('click', () => {
+  setAdminTyping(false);
+  $('supportInbox').classList.remove('is-chat-open');
+  $('supportChatPanel').classList.remove('is-open');
+});
+$('editSupportTitleButton').addEventListener('click', () => {
+  if (!supportSelectedId) return;
+  $('supportRenameInput').value = $('supportChatTitle').textContent;
+  $('supportRenameMessage').textContent = '';
+  $('supportRenameForm').classList.remove('hidden');
+  $('supportRenameInput').focus();
+});
+$('cancelSupportRenameButton').addEventListener('click', () => {
+  $('supportRenameForm').classList.add('hidden');
+  $('supportRenameMessage').textContent = '';
+});
+$('supportRenameForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const title = $('supportRenameInput').value.trim();
+  if (!title || !supportSelectedId) return;
+  const button = $('saveSupportTitleButton');
+  button.disabled = true;
+  $('supportRenameMessage').textContent = '';
+  try {
+    const data = await api('/api/admin/support/rename', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chatId: supportSelectedId, title }),
+    });
+    $('supportChatTitle').textContent = data.chat.title;
+    $('supportRenameInput').value = data.chat.title;
+    $('supportChatMeta').textContent = 'Ticket#' + data.chat.ticketNumber + ' · ' + formatDate(data.chat.createdAt) + ' · ' + formatNumber(data.chat.messages.length) + ' сообщений';
+    $('supportRenameForm').classList.add('hidden');
+    await loadSupportList(true);
+  } catch (error) {
+    $('supportRenameMessage').textContent = error.message;
+    if (error.status === 401) showLogin('Сессия завершилась. Войдите снова.');
+  } finally {
+    button.disabled = false;
+  }
+});
+$('supportReplyForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const message = $('supportReplyInput').value.trim();
+  if (!message || !supportSelectedId) return;
+  setAdminTyping(false);
+  const button = $('supportReplyButton');
+  button.disabled = true;
+  $('supportReplyMessage').textContent = '';
+  try {
+    const data = await api('/api/admin/support/reply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chatId: supportSelectedId, message }),
+    });
+    $('supportReplyInput').value = '';
+    $('supportChatMeta').textContent = formatDate(data.chat.createdAt) + ' · ' + formatNumber(data.chat.messages.length) + ' сообщений';
+    renderSupportMessages(data.chat.messages || [], true);
+    await loadSupportList(true);
+  } catch (error) {
+    $('supportReplyMessage').textContent = error.message;
+    if (error.status === 401) showLogin('Сессия завершилась. Войдите снова.');
+  } finally {
+    button.disabled = false;
+  }
+});
+$('supportReplyInput').addEventListener('input', () => setAdminTyping(Boolean($('supportReplyInput').value.trim())));
+$('supportReplyInput').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    $('supportReplyForm').requestSubmit();
+  }
+});
+
 $('loginForm').addEventListener('submit', async (event) => {
   event.preventDefault();
   const button = $('loginButton');
@@ -585,6 +897,8 @@ $('refreshButton').addEventListener('click', () => {
     else $('keySearchMessage').textContent = error.message;
   });
   void checkPackageActivation(false);
+  void loadSupportList(true);
+  if (supportSelectedId) void loadSupportChat(supportSelectedId);
 });
 
 $('logoutButton').addEventListener('click', async () => {

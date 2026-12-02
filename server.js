@@ -801,6 +801,7 @@ const server = http.createServer(async (req, res) => {
       if (req.method !== 'GET') return json(res, 405, { error: { message: 'Нужен GET' } });
       return await serveStatic('/admin.html', res);
     }
+    if (pathname.startsWith('/api/support/')) return await admin.handleSupport(req, res, pathname);
     if (pathname.startsWith('/api/admin/')) {
       const activeKeyIds = [...sessions.values()]
         .filter((session) => session.expiresAt > Date.now())
@@ -848,7 +849,12 @@ server.listen(PORT, HOST, () => {
   console.log('[noxen] слушает http://' + HOST + ':' + PORT);
   console.log('[noxen] API-провайдер: Noxen (' + NOXEN_BASE + ')');
   console.log('[noxen] API-ключи пользователей хранятся в зашифрованном виде в постоянном каталоге данных.');
-  stopTelegramBot = telegramBot.startTelegramBot(process.env.TELEGRAM_BOT_TOKEN || '', admin.packages, process.env.ADMIN_PUBLIC_URL || '');
+  stopTelegramBot = telegramBot.startTelegramBot(
+    process.env.TELEGRAM_BOT_TOKEN || '',
+    admin.packages,
+    process.env.ADMIN_PUBLIC_URL || process.env.PUBLIC_APP_URL || '',
+  );
+  admin.setSupportNotifier(stopTelegramBot.notifySupport);
   stopWelcomeBot = telegramBot.startWelcomeBot(process.env.TELEGRAM_WELCOME_BOT_TOKEN || '', process.env.PUBLIC_APP_URL || '');
 });
 

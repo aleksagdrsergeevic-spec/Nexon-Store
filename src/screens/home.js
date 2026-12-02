@@ -5,7 +5,7 @@ import { icon } from '../icons.js';
 import { store } from '../store.js';
 import { modelState } from '../models.js';
 
-export function homeScreen({ status, onStart, onOpenProfile }) {
+export function homeScreen({ status, onStart, onOpenProfile, onSupport }) {
   const view = el('section', { class: 'view' });
   const scroll = el('div', { class: 'home' });
 
@@ -48,7 +48,6 @@ export function homeScreen({ status, onStart, onOpenProfile }) {
   statusCard.addEventListener('click', onOpenProfile);
   scroll.appendChild(statusCard);
 
-  const supportMessage = 'Приветствую! Нужна помощь с сервисом NOXEN.';
   const tiles = el('div', { class: 'tiles' });
   const tileContent = (container, iconName, title, sub) => {
     const iconWrap = el('span', { class: 'tile-icon' });
@@ -71,6 +70,9 @@ export function homeScreen({ status, onStart, onOpenProfile }) {
     tileContent(link, iconName, title, sub);
     return link;
   };
+  const supportTile = el('button', { class: 'tile', type: 'button' });
+  tileContent(supportTile, 'mail-in', 'Поддержка', 'Открыть чат поддержки');
+  supportTile.addEventListener('click', onSupport);
 
   const chatColumn = el('div', { class: 'tile-column' });
   chatColumn.append(
@@ -80,7 +82,7 @@ export function homeScreen({ status, onStart, onOpenProfile }) {
   const imageColumn = el('div', { class: 'tile-column' });
   imageColumn.append(
     tile('image', 'Картинка', 'Разбор изображений', () => onStart('image')),
-    tileLink('mail-in', 'Поддержка', 'Написать в Telegram', 'https://t.me/eqqso?text=' + encodeURIComponent(supportMessage)),
+    supportTile,
   );
   tiles.append(chatColumn, imageColumn);
   scroll.appendChild(tiles);
